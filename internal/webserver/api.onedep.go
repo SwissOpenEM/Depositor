@@ -8,6 +8,36 @@ import (
 	"github.com/SwissOpenEM/Depositor/depositions/onedep"
 )
 
+// mapJSON converts between types that share JSON property names.
+func mapJSON[Out any](in any) (Out, error) {
+	var out Out
+	data, err := json.Marshal(in)
+	if err != nil {
+		return out, fmt.Errorf("encoding %T: %w", in, err)
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return out, fmt.Errorf("decoding into %T: %w", out, err)
+	}
+	return out, nil
+}
+
+// mapDepositionResponse maps matching JSON properties, converting the errors array to its first entry.
+func mapDepositionResponse(d *onedep.DepositionResponse) (DepositionResponse, error) {
+	var firstError *OneDepError
+	if d.Errors != nil && len(*d.Errors) > 0 {
+		first := (*d.Errors)[0]
+		firstError = &OneDepError{Code: &first.Code, Message: &first.Message}
+	}
+
+	return mapJSON[DepositionResponse](struct {
+		*onedep.DepositionResponse
+		Errors *OneDepError `json:"errors,omitempty"`
+	}{
+		DepositionResponse: d,
+		Errors:             firstError,
+	})
+}
+
 // OneDepControllerCreateNewDeposition implements [StrictServerInterface].
 func (i *DepositorWebServerImplementation) OneDepControllerCreateNewDeposition(ctx context.Context, request OneDepControllerCreateNewDepositionRequestObject) (OneDepControllerCreateNewDepositionResponseObject, error) {
 
@@ -56,46 +86,6 @@ func (i *DepositorWebServerImplementation) OneDepControllerCreateNewDeposition(c
 	return OneDepControllerCreateNewDeposition201JSONResponse(deposition), nil
 }
 
-// mapJSON converts between types that share JSON property names.
-func mapJSON[Out any](in any) (Out, error) {
-	var out Out
-	data, err := json.Marshal(in)
-	if err != nil {
-		return out, fmt.Errorf("encoding %T: %w", in, err)
-	}
-	if err := json.Unmarshal(data, &out); err != nil {
-		return out, fmt.Errorf("decoding into %T: %w", out, err)
-	}
-	return out, nil
-}
-
-// mapDepositionResponse maps matching JSON properties, converting the errors array to its first entry.
-func mapDepositionResponse(d *onedep.DepositionResponse) (DepositionResponse, error) {
-	var firstError *OneDepError
-	if d.Errors != nil && len(*d.Errors) > 0 {
-		first := (*d.Errors)[0]
-		firstError = &OneDepError{Code: &first.Code, Message: &first.Message}
-	}
-
-	return mapJSON[DepositionResponse](struct {
-		*onedep.DepositionResponse
-		Errors *OneDepError `json:"errors,omitempty"`
-	}{
-		DepositionResponse: d,
-		Errors:             firstError,
-	})
-}
-
-// OneDepControllerDownloadCif implements [StrictServerInterface].
-func (i *DepositorWebServerImplementation) OneDepControllerDownloadCif(ctx context.Context, request OneDepControllerDownloadCifRequestObject) (OneDepControllerDownloadCifResponseObject, error) {
-	panic("unimplemented")
-}
-
-// OneDepControllerDownloadMetadata implements [StrictServerInterface].
-func (i *DepositorWebServerImplementation) OneDepControllerDownloadMetadata(ctx context.Context, request OneDepControllerDownloadMetadataRequestObject) (OneDepControllerDownloadMetadataResponseObject, error) {
-	panic("unimplemented")
-}
-
 // OneDepControllerProcess implements [StrictServerInterface].
 func (i *DepositorWebServerImplementation) OneDepControllerProcess(ctx context.Context, request OneDepControllerProcessRequestObject) (OneDepControllerProcessResponseObject, error) {
 
@@ -119,17 +109,27 @@ func (i *DepositorWebServerImplementation) OneDepControllerProcess(ctx context.C
 	return OneDepControllerProcess200JSONResponse{DepID: &depID}, nil
 }
 
+// OneDepControllerDownloadMetadata implements [StrictServerInterface].
+func (i *DepositorWebServerImplementation) OneDepControllerDownloadMetadata(ctx context.Context, request OneDepControllerDownloadMetadataRequestObject) (OneDepControllerDownloadMetadataResponseObject, error) {
+	panic("unimplemented")
+}
+
+// OneDepControllerDownloadCoordinatesWithMetadata implements [StrictServerInterface].
+func (i *DepositorWebServerImplementation) OneDepControllerDownloadCoordinatesWithMetadata(ctx context.Context, request OneDepControllerDownloadCoordinatesWithMetadataRequestObject) (OneDepControllerDownloadCoordinatesWithMetadataResponseObject, error) {
+	panic("unimplemented")
+}
+
 // OneDepControllerUploadFile implements [StrictServerInterface].
 func (i *DepositorWebServerImplementation) OneDepControllerUploadFile(ctx context.Context, request OneDepControllerUploadFileRequestObject) (OneDepControllerUploadFileResponseObject, error) {
 	panic("unimplemented")
 }
 
-// OneDepControllerUploadMetadata implements [StrictServerInterface].
-func (i *DepositorWebServerImplementation) OneDepControllerUploadMetadata(ctx context.Context, request OneDepControllerUploadMetadataRequestObject) (OneDepControllerUploadMetadataResponseObject, error) {
+// OneDepControllerAddCoordinates implements [StrictServerInterface].
+func (i *DepositorWebServerImplementation) OneDepControllerAddCoordinates(ctx context.Context, request OneDepControllerAddCoordinatesRequestObject) (OneDepControllerAddCoordinatesResponseObject, error) {
 	panic("unimplemented")
 }
 
-// OneDepControllerUploadPdb implements [StrictServerInterface].
-func (i *DepositorWebServerImplementation) OneDepControllerUploadPdb(ctx context.Context, request OneDepControllerUploadPdbRequestObject) (OneDepControllerUploadPdbResponseObject, error) {
+// OneDepControllerAddMetadata implements [StrictServerInterface].
+func (i *DepositorWebServerImplementation) OneDepControllerAddMetadata(ctx context.Context, request OneDepControllerAddMetadataRequestObject) (OneDepControllerAddMetadataResponseObject, error) {
 	panic("unimplemented")
 }

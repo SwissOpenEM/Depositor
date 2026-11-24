@@ -173,7 +173,7 @@ paths:
       summary: Add a cif file with metadata to deposition in OneDep
       description: Uploading metadata file to OneDep API. This is created by parsing
         the JSON metadata into the converter.
-      operationId: OneDepController_UploadMetadata
+      operationId: OneDepController_AddMetadata
       parameters:
         - description: Deposition ID to which a file should be uploaded
           in: path
@@ -223,7 +223,7 @@ paths:
         - onedep
       summary: Add coordinates and description to deposition in OneDep
       description: Uploading file to OneDep API.
-      operationId: OneDepController_UploadPdb
+      operationId: OneDepController_AddCoordinates
       parameters:
         - description: Deposition ID to which a file should be uploaded
           in: path
@@ -353,7 +353,7 @@ paths:
         - onedep
       summary: Get a cif file with metadata and coordinates for manual deposition in OneDep
       description: Downloading a metadata file. Invokes converter and starts download.
-      operationId: OneDepController_DownloadCif
+      operationId: OneDepController_DownloadCoordinatesWithMetadata
       requestBody:
         content:
           multipart/form-data:
