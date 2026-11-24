@@ -13,41 +13,6 @@ tags:
     description: Further operations for general information
 
 paths:
-  /empiar/metadata:
-    post:
-      tags:
-        - empiar
-      summary: Add file, pixel spacing, contour level and description to deposition in
-        OneDep
-      description: NA
-      operationId: EmpiarController_createMetadataJSON
-      requestBody:
-        $ref: "#/components/requestBodies/Scientificmetadata"
-      responses:
-        "200":
-          description: Generated CIF file
-          headers:
-            Content-Disposition:
-              description: Attachment filename
-              schema:
-                type: string
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        "400":
-          description: Error response
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ResponseType"
-        "500":
-          description: Internal server error
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ResponseType"
   /empiar/schema:
     get:
       tags:
@@ -317,36 +282,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ResponseType"
-  /onedep/metadata:
-    post:
-      tags:
-        - onedep
-      summary: Get a cif file with metadata for manual deposition in OneDep
-      description: Downloading a metadata file. Invokes converter and starts download.
-      operationId: OneDepController_DownloadMetadata
-      requestBody:
-        $ref: "#/components/requestBodies/Scientificmetadata"
-      responses:
-        "200":
-          description: OK
-          content:
-            application/octet-stream:
-              schema:
-                type: string
-                format: binary
-        "400":
-          description: Error response
-          content:
-            application/octet-stream:
-              schema:
-                $ref: "#/components/schemas/ResponseType"
-        "500":
-          description: Internal server error
-          content:
-            application/octet-stream:
-              schema:
-                $ref: "#/components/schemas/ResponseType"
-
   /onedep/pdb:
     post:
       tags:
@@ -392,7 +327,40 @@ paths:
             application/octet-stream:
               schema:
                 $ref: "#/components/schemas/ResponseType"
-
+  /metadata:
+    post:
+      tags:
+        - empiar
+      summary: creates a json file with metadata for deposition
+      description: NA
+      operationId: OtherController_downloadMetadata
+      requestBody:
+        $ref: "#/components/requestBodies/Scientificmetadata"
+      responses:
+        "200":
+          description: Generated CIF file
+          headers:
+            Content-Disposition:
+              description: Attachment filename
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: Error response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseType"
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResponseType"
   /version:
     get:
       description: Retrieve the current version of the Depositor
