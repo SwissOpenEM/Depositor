@@ -3,7 +3,6 @@ package webserver
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/SwissOpenEM/Depositor/depositions/onedep"
@@ -33,40 +32,28 @@ func (i *DepositorWebServerImplementation) OneDepControllerCreateNewDeposition(c
 		)
 	}
 
-	resp, err := onedep.CreateDeposition(ctx, i.OneDepClient, userInput)
-	if err != nil {
-		var reqErr *onedep.RequestError
-		if errors.As(err, &reqErr) {
-			return getErrorResponse[OneDepControllerCreateNewDeposition400JSONResponse](
-				reqErr.Status, reqErr.Message,
-			)
-		}
+	resp, oneDepErr := onedep.CreateDeposition(ctx, i.OneDepClient, userInput)
+	if oneDepErr != nil {
 		return getErrorResponse[OneDepControllerCreateNewDeposition400JSONResponse](
-			"onedep_request_failed", err.Error(),
+			oneDepErr.Code, oneDepErr.Message,
 		)
 	}
 
-	switch {
-	case resp.JSON201 != nil:
-		deposition, err := mapDepositionResponse(resp.JSON201)
-		if err != nil {
-			return getErrorResponse[OneDepControllerCreateNewDeposition500JSONResponse](
-				"response_mapping_failed", err.Error(),
-			)
-		}
-		return OneDepControllerCreateNewDeposition201JSONResponse(deposition), nil
-	case resp.JSON200 != nil:
-		return getErrorResponse[OneDepControllerCreateNewDeposition400JSONResponse](resp.JSON200.Code, resp.JSON200.Message)
-	case resp.JSON400 != nil:
-		return getErrorResponse[OneDepControllerCreateNewDeposition400JSONResponse](resp.JSON400.Code, resp.JSON400.Message)
-	case resp.JSON404 != nil:
-		return getErrorResponse[OneDepControllerCreateNewDeposition400JSONResponse](resp.JSON404.Code, resp.JSON404.Message)
-	default:
+	if resp.JSON201 == nil {
 		return getErrorResponse[OneDepControllerCreateNewDeposition500JSONResponse](
 			"unexpected_onedep_response",
 			fmt.Sprintf("OneDep returned status %d: %s", resp.StatusCode(), string(resp.Body)),
 		)
 	}
+
+	deposition, err := mapDepositionResponse(resp.JSON201)
+	if err != nil {
+		return getErrorResponse[OneDepControllerCreateNewDeposition500JSONResponse](
+			"response_mapping_failed", err.Error(),
+		)
+	}
+
+	return OneDepControllerCreateNewDeposition201JSONResponse(deposition), nil
 }
 
 // mapJSON converts between types that share JSON property names.
@@ -111,7 +98,25 @@ func (i *DepositorWebServerImplementation) OneDepControllerDownloadMetadata(ctx 
 
 // OneDepControllerProcess implements [StrictServerInterface].
 func (i *DepositorWebServerImplementation) OneDepControllerProcess(ctx context.Context, request OneDepControllerProcessRequestObject) (OneDepControllerProcessResponseObject, error) {
-	panic("unimplemented")
+
+	if request.Body == nil {
+		return getErrorResponse[OneDepControllerProcess400JSONResponse](
+			"invalid_request_body",
+			"request body is required",
+		)
+	}
+
+	depID := request.DepID
+	jwtToken := request.Body.JwtToken
+
+	_, oneDepErr := onedep.ProcessDepositionFiles(ctx, i.OneDepClient, depID, jwtToken)
+	if oneDepErr != nil {
+		return getErrorResponse[OneDepControllerProcess400JSONResponse](
+			oneDepErr.Code, oneDepErr.Message,
+		)
+	}
+
+	return OneDepControllerProcess200JSONResponse{DepID: &depID}, nil
 }
 
 // OneDepControllerUploadFile implements [StrictServerInterface].

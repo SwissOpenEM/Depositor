@@ -1,24 +1,22 @@
 package onedep
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"io"
-	"mime/multipart"
 	"net/http"
 	"slices"
 
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
-func CreateDeposition(ctx context.Context, client ClientWithResponsesInterface, userInput UserInput) (*CreateDepositionResponse, error) {
+// CreateDeposition asks OneDep to create a new deposition for the given user input.
+func CreateDeposition(ctx context.Context, client ClientWithResponsesInterface, userInput UserInput) (*CreateDepositionResponse, *Error) {
 
 	subtype := EMSubtype(userInput.Method)
 	validSubtypes := []EMSubtype{Single, Helical, Subtomogram, Tomography}
 	if !slices.Contains(validSubtypes, subtype) {
-		return nil, &RequestError{
-			Status: "invalid_method",
+		return nil, &Error{
+			Code: "invalid_method",
 			Message: fmt.Sprintf(
 				"unsupported deposition method %q; expected one of %v",
 				userInput.Method, validSubtypes,
@@ -33,8 +31,8 @@ func CreateDeposition(ctx context.Context, client ClientWithResponsesInterface, 
 		Subtype:     subtype,
 		Coordinates: userInput.Coordinates,
 	}); err != nil {
-		return nil, &RequestError{
-			Status:  "invalid_method",
+		return nil, &Error{
+			Code:    "invalid_method",
 			Message: err.Error(),
 		}
 	}
@@ -48,73 +46,48 @@ func CreateDeposition(ctx context.Context, client ClientWithResponsesInterface, 
 	}
 
 	resp, err := client.CreateDepositionWithResponse(ctx, body, WithBearerToken(userInput.JwtToken))
-	return resp, err
+	if err != nil {
+		return nil, &Error{
+			Code:    "onedep_request_failed",
+			Message: err.Error(),
+		}
+	}
+
+	if oneDepErr := getFirstError(resp.JSON200, resp.JSON400, resp.JSON404); oneDepErr != nil {
+		return nil, oneDepErr
+	}
+
+	return resp, nil
 }
 
-func (fD *DepositionFile) UploadFile(ctx context.Context, client ClientWithResponsesInterface, fDreq *FileDepositionRequest, token string) {
-	panic("unimplemented")
-}
+// ProcessDepositionFiles asks OneDep to start processing the files uploaded to a deposition.
+func ProcessDepositionFiles(ctx context.Context, client ClientWithResponsesInterface, depID string, token string) (*ProcessDepositionResponse, *Error) {
 
-func NewDepositionFile(depositionID string, fileUpload FileUpload) *DepositionFile {
-	fD := DepositionFile{depositionID,
-		0,
-		fileUpload.Name,
-		string(fileUpload.Type),
-		[3]float32{},
-		fileUpload.Contour,
-		fileUpload.Details}
-	return &fD
-}
-
-// assigns specific values to DepositionFile, creates an instance for request body and multipart writer for file
-func (fD *DepositionFile) PrepareDeposition() (*FileDepositionRequest, error) {
-	body := new(bytes.Buffer)
-	writer := multipart.NewWriter(body)
-	fDreq := FileDepositionRequest{body, writer}
-
-	err := fDreq.Writer.WriteField("name", fD.Name)
+	resp, err := client.ProcessDepositionWithResponse(
+		ctx,
+		depID,
+		nil, // no query parameters
+		ProcessDepositionJSONRequestBody{},
+		WithBearerToken(token),
+	)
 	if err != nil {
-		return &fDreq, &RequestError{
-			Status:  "request_body_issue",
-			Message: err.Error(),
+		return nil, &Error{
+			Code:    "process_failed",
+			Message: fmt.Sprintf("sending process request to OneDep: %v", err),
 		}
 	}
 
-	err = fDreq.Writer.WriteField("type", fD.Type)
-	if err != nil {
-		return &fDreq, &RequestError{
-			Status:  "request_body_issue",
-			Message: err.Error(),
-		}
+	if oneDepErr := getFirstError(resp.JSON400, resp.JSON404, getErrorIn200(resp.JSON200)); oneDepErr != nil {
+		return nil, oneDepErr
 	}
-	return &fDreq, nil
-}
 
-// adds file to the multipart writer
-func (fD *DepositionFile) AddFileToRequest(client *http.Client, file multipart.File, fDreq *FileDepositionRequest) (*FileDepositionRequest, error) {
-	//add file to the writer
-	part, err := fDreq.Writer.CreateFormFile("file", fD.Name)
-	if err != nil {
-		return fDreq, &RequestError{
-			Status:  "request_file_issue",
-			Message: err.Error(),
+	statusCode := resp.StatusCode()
+	if statusCode != http.StatusOK && statusCode != http.StatusCreated {
+		return nil, &Error{
+			Code:    "process_failed",
+			Message: fmt.Sprintf("OneDep returned status %d: %s", statusCode, string(resp.Body)),
 		}
 	}
 
-	_, err = io.Copy(part, file)
-	if err != nil {
-		return fDreq, &RequestError{
-			Status:  "request_file_issue",
-			Message: err.Error(),
-		}
-	}
-
-	err = fDreq.Writer.Close()
-	if err != nil {
-		return fDreq, &RequestError{
-			Status:  "request_file_issue",
-			Message: err.Error(),
-		}
-	}
-	return fDreq, nil
+	return resp, nil
 }

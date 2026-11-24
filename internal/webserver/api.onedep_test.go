@@ -385,3 +385,120 @@ func TestOneDepControllerCreateNewDeposition_OneDepUnreachable(t *testing.T) {
 		t.Errorf("Status = %v, want onedep_request_failed", got.Status)
 	}
 }
+
+// mockOneDepProcess starts a fake OneDep server that answers
+// POST /depositions/D_800001/process with the given status and body.
+func mockOneDepProcess(t *testing.T, status int, responseBody string) *DepositorWebServerImplementation {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/depositions/D_800001/process" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+testToken {
+			t.Errorf("Authorization = %q, want %q", got, "Bearer "+testToken)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, responseBody)
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := onedep.NewClientWithResponses(srv.URL)
+	if err != nil {
+		t.Fatalf("creating OneDep client: %v", err)
+	}
+	return &DepositorWebServerImplementation{OneDepClient: client}
+}
+
+func validProcessRequest() OneDepControllerProcessRequestObject {
+	return OneDepControllerProcessRequestObject{
+		DepID: "D_800001",
+		Body:  &OneDepControllerProcessFormdataRequestBody{JwtToken: testToken},
+	}
+}
+
+func TestOneDepControllerProcess_Success(t *testing.T) {
+	t.Parallel()
+
+	server := mockOneDepProcess(t, http.StatusOK, `{"status": "started", "action": "process"}`)
+
+	response, err := server.OneDepControllerProcess(context.Background(), validProcessRequest())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	got, ok := response.(OneDepControllerProcess200JSONResponse)
+	if !ok {
+		t.Fatalf("response type = %T, want 200 response (%+v)", response, response)
+	}
+	if got.DepID == nil || *got.DepID != "D_800001" {
+		t.Errorf("DepID = %v, want D_800001", got.DepID)
+	}
+}
+
+func TestOneDepControllerProcess_OneDepErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		status      int
+		body        string
+		wantStatus  string
+		wantMessage string
+	}{
+		{
+			name:        "200 with error body (e.g. files missing)",
+			status:      http.StatusOK,
+			body:        `{"code": "missing_files", "message": "Required files were not uploaded"}`,
+			wantStatus:  "missing_files",
+			wantMessage: "Required files were not uploaded",
+		},
+		{
+			name:        "400 bad request",
+			status:      http.StatusBadRequest,
+			body:        `{"code": "bad_request", "message": "invalid parameters"}`,
+			wantStatus:  "bad_request",
+			wantMessage: "invalid parameters",
+		},
+		{
+			name:        "404 not found",
+			status:      http.StatusNotFound,
+			body:        `{"code": "not_found", "message": "deposition not found"}`,
+			wantStatus:  "not_found",
+			wantMessage: "deposition not found",
+		},
+		{
+			name:        "unexpected 500 from OneDep",
+			status:      http.StatusInternalServerError,
+			body:        `{"code": "boom", "message": "internal"}`,
+			wantStatus:  "process_failed",
+			wantMessage: `OneDep returned status 500: {"code": "boom", "message": "internal"}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := mockOneDepProcess(t, tt.status, tt.body)
+			response, err := server.OneDepControllerProcess(context.Background(), validProcessRequest())
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			got, ok := response.(OneDepControllerProcess400JSONResponse)
+			if !ok {
+				t.Fatalf("response type = %T, want 400 response", response)
+			}
+			if got.Status == nil || *got.Status != tt.wantStatus {
+				t.Errorf("Status = %v, want %q", got.Status, tt.wantStatus)
+			}
+			if got.Message == nil || *got.Message != tt.wantMessage {
+				t.Errorf("Message = %v, want %q", got.Message, tt.wantMessage)
+			}
+		})
+	}
+}
