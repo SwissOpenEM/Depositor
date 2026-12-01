@@ -686,3 +686,446 @@ func TestOneDepControllerUploadFile_TemporaryFileCleanup(t *testing.T) {
 		t.Errorf("multipart temporary files were not removed: %v", files)
 	}
 }
+
+func TestOneDepControllerAddCoordinates_Flow(t *testing.T) {
+	t.Parallel()
+
+	metadata, err := json.Marshal(loadSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const coordinates = `data_model
+#
+loop_
+_atom_site.id
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+1 11.125 22.25 33.5
+#
+`
+
+	for _, test := range []struct {
+		name         string
+		gzipped      bool
+		uploadStatus int
+	}{
+		{name: "mmCIF", uploadStatus: http.StatusCreated},
+		{name: "gzipped mmCIF", gzipped: true, uploadStatus: http.StatusCreated},
+		{name: "upload rejected", uploadStatus: http.StatusBadRequest},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			content := []byte(coordinates)
+			filename := "model.cif"
+			if test.gzipped {
+				var compressed bytes.Buffer
+				writer := gzip.NewWriter(&compressed)
+				if _, err := writer.Write(content); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.Close(); err != nil {
+					t.Fatal(err)
+				}
+				content = compressed.Bytes()
+				filename += ".gz"
+			}
+
+			uploadCalls := 0
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				uploadCalls++
+				if r.Method != http.MethodPost || r.URL.Path != "/depositions/D_800001/files/" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				if got := r.Header.Get("Authorization"); got != "Bearer "+testToken {
+					t.Errorf("Authorization = %q, want Bearer %s", got, testToken)
+				}
+				if err := r.ParseMultipartForm(maxFormMemory); err != nil {
+					t.Errorf("parsing uploaded form: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				defer deferRemoveForm(r.MultipartForm)
+				if r.FormValue("name") != "coordinates.cif" || r.FormValue("type") != "co-cif" {
+					t.Errorf("unexpected form fields: %v", r.MultipartForm.Value)
+				}
+
+				file, header, err := r.FormFile("file")
+				if err != nil {
+					t.Errorf("opening uploaded file: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				defer deferClose(file, "test coordinates upload")
+				if header.Filename != "coordinates.cif" {
+					t.Errorf("filename = %q, want coordinates.cif", header.Filename)
+				}
+				cif, err := io.ReadAll(file)
+				if err != nil {
+					t.Errorf("reading uploaded file: %v", err)
+				}
+				for _, want := range []string{
+					"_atom_site.Cartn_x",
+					"11.125",
+					"22.25",
+					"33.5",
+					"_em_image_recording.average_exposure_time",
+					"_em_software.name",
+				} {
+					if !strings.Contains(string(cif), want) {
+						t.Errorf("uploaded mmCIF is missing %q", want)
+					}
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(test.uploadStatus)
+				if test.uploadStatus == http.StatusBadRequest {
+					_, _ = io.WriteString(w, `{"code":"rejected","message":"Rejected by OneDep"}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"id":42,"name":"coordinates.cif","type":"co-cif","created":"2026-12-01","warnings":[],"errors":[]}`)
+			}))
+			t.Cleanup(upstream.Close)
+
+			client, err := onedep.NewClientWithResponses(upstream.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &DepositorWebServerImplementation{DataDir: repoDataDir, OneDepClient: client}
+			upload := oneDepUploadRequest(t, map[string]string{
+				"jwtToken":           testToken,
+				"scientificMetadata": string(metadata),
+			}, filename, content)
+
+			response, err := server.OneDepControllerAddCoordinates(context.Background(), OneDepControllerAddCoordinatesRequestObject{
+				DepID: upload.DepID,
+				Body:  upload.Body,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if uploadCalls != 1 {
+				t.Errorf("upload calls = %d, want 1", uploadCalls)
+			}
+			if test.uploadStatus == http.StatusBadRequest {
+				got, ok := response.(OneDepControllerAddCoordinates400JSONResponse)
+				if !ok {
+					t.Fatalf("response type = %T, want 400 response", response)
+				}
+				if got.Status == nil || *got.Status != "rejected" || got.Message == nil || *got.Message != "Rejected by OneDep" {
+					t.Errorf("unexpected error response: %+v", got)
+				}
+				return
+			}
+
+			got, ok := response.(OneDepControllerAddCoordinates200JSONResponse)
+			if !ok {
+				t.Fatalf("response type = %T, want 200 response", response)
+			}
+			if got.Id == nil || *got.Id != 42 || got.Name == nil || *got.Name != "coordinates.cif" || got.Type == nil || string(*got.Type) != "co-cif" {
+				t.Errorf("unexpected file response: %+v", got)
+			}
+		})
+	}
+}
+
+func TestOneDepControllerAddCoordinates_InvalidInput(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name        string
+		token       string
+		metadata    string
+		filename    string
+		wantStatus  string
+		wantMessage string
+	}{
+		{name: "nil body", wantStatus: "invalid_request_body", wantMessage: "request body is required"},
+		{name: "malformed multipart", wantStatus: "body_invalid", wantMessage: "Failed to parse Form data."},
+		{name: "missing token", wantStatus: "form_invalid", wantMessage: "Missing JWT token for OneDep API."},
+		{name: "missing metadata", token: testToken, wantStatus: "body_invalid", wantMessage: "Missing scientific metadata."},
+		{name: "malformed metadata", token: testToken, metadata: "{", wantStatus: "body_invalid", wantMessage: "Failed to parse scientific metadata to JSON."},
+		{name: "empty metadata", token: testToken, metadata: "{}", wantStatus: "body_invalid", wantMessage: "Missing scientific metadata."},
+		{name: "null metadata", token: testToken, metadata: "null", wantStatus: "body_invalid", wantMessage: "Missing scientific metadata."},
+		{name: "missing file", token: testToken, metadata: `{"instrument":{}}`, wantStatus: "file_invalid", wantMessage: "Missing coordinates file."},
+		{name: "truncated gzip", token: testToken, metadata: `{"instrument":{}}`, filename: "model.cif.gz", wantStatus: "file_invalid", wantMessage: "failed to decompress file:"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			fields := map[string]string{"jwtToken": test.token}
+			if test.metadata != "" {
+				fields["scientificMetadata"] = test.metadata
+			}
+			upload := oneDepUploadRequest(t, fields, test.filename, []byte{0x1f, 0x8b, 0x08})
+			request := OneDepControllerAddCoordinatesRequestObject{DepID: upload.DepID, Body: upload.Body}
+			switch test.name {
+			case "nil body":
+				request.Body = nil
+			case "malformed multipart":
+				request.Body = multipart.NewReader(strings.NewReader("invalid multipart body"), "boundary")
+			}
+
+			server := &DepositorWebServerImplementation{}
+			response, err := server.OneDepControllerAddCoordinates(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := response.(OneDepControllerAddCoordinates400JSONResponse)
+			if !ok {
+				t.Fatalf("response type = %T, want 400 response", response)
+			}
+			if got.Status == nil || *got.Status != test.wantStatus {
+				t.Errorf("Status = %v, want %q", got.Status, test.wantStatus)
+			}
+			if got.Message == nil || !strings.HasPrefix(*got.Message, test.wantMessage) {
+				t.Errorf("Message = %v, want prefix %q", got.Message, test.wantMessage)
+			}
+		})
+	}
+}
+
+func TestOneDepControllerAddCoordinates_TemporaryFileCleanup(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("TMPDIR", tempDir)
+
+	upload := oneDepUploadRequest(t, map[string]string{
+		"jwtToken":           testToken,
+		"scientificMetadata": `{"instrument":{}}`,
+	}, "model.pdb", make([]byte, maxFormMemory+1))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	server := &DepositorWebServerImplementation{}
+	response, err := server.OneDepControllerAddCoordinates(ctx, OneDepControllerAddCoordinatesRequestObject{
+		DepID: upload.DepID,
+		Body:  upload.Body,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := response.(OneDepControllerAddCoordinates400JSONResponse)
+	if !ok {
+		t.Fatalf("response type = %T, want 400 response", response)
+	}
+	if got.Status == nil || *got.Status != "pdb_extract_fails" {
+		t.Errorf("Status = %v, want pdb_extract_fails", got.Status)
+	}
+	files, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 0 {
+		t.Errorf("temporary files were not removed: %v", files)
+	}
+}
+
+func TestOneDepControllerAddMetadata_Flow(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("TMPDIR", tempDir)
+
+	metadata, err := json.Marshal(loadSample(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name         string
+		uploadStatus int
+	}{
+		{name: "success", uploadStatus: http.StatusCreated},
+		{name: "upload rejected", uploadStatus: http.StatusBadRequest},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			uploadCalls := 0
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				uploadCalls++
+				if r.Method != http.MethodPost || r.URL.Path != "/depositions/D_800001/files/" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				if got := r.Header.Get("Authorization"); got != "Bearer "+testToken {
+					t.Errorf("Authorization = %q, want Bearer %s", got, testToken)
+				}
+				if err := r.ParseMultipartForm(maxFormMemory); err != nil {
+					t.Errorf("parsing uploaded form: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				defer deferRemoveForm(r.MultipartForm)
+				if r.FormValue("name") != "metadata.cif" || r.FormValue("type") != "md-cif" {
+					t.Errorf("unexpected form fields: %v", r.MultipartForm.Value)
+				}
+
+				file, header, err := r.FormFile("file")
+				if err != nil {
+					t.Errorf("opening uploaded file: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				defer deferClose(file, "test metadata upload")
+				if header.Filename != "metadata.cif" {
+					t.Errorf("filename = %q, want metadata.cif", header.Filename)
+				}
+				cif, err := io.ReadAll(file)
+				if err != nil {
+					t.Errorf("reading uploaded file: %v", err)
+				}
+				for _, want := range []string{
+					"_em_image_recording.average_exposure_time",
+					"_em_software.name",
+				} {
+					if !strings.Contains(string(cif), want) {
+						t.Errorf("uploaded mmCIF is missing %q", want)
+					}
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(test.uploadStatus)
+				if test.uploadStatus == http.StatusBadRequest {
+					_, _ = io.WriteString(w, `{"code":"rejected","message":"Rejected by OneDep"}`)
+					return
+				}
+				_, _ = io.WriteString(w, `{"id":42,"name":"metadata.cif","type":"md-cif","created":"2026-12-01","warnings":[],"errors":[]}`)
+			}))
+			t.Cleanup(upstream.Close)
+
+			client, err := onedep.NewClientWithResponses(upstream.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &DepositorWebServerImplementation{DataDir: repoDataDir, OneDepClient: client}
+			upload := oneDepUploadRequest(t, map[string]string{
+				"jwtToken":           testToken,
+				"scientificMetadata": string(metadata),
+			}, "", nil)
+
+			response, err := server.OneDepControllerAddMetadata(context.Background(), OneDepControllerAddMetadataRequestObject{
+				DepID: upload.DepID,
+				Body:  upload.Body,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if uploadCalls != 1 {
+				t.Errorf("upload calls = %d, want 1", uploadCalls)
+			}
+			files, err := os.ReadDir(tempDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(files) != 0 {
+				t.Errorf("temporary files were not removed: %v", files)
+			}
+			if test.uploadStatus == http.StatusBadRequest {
+				got, ok := response.(OneDepControllerAddMetadata400JSONResponse)
+				if !ok {
+					t.Fatalf("response type = %T, want 400 response", response)
+				}
+				if got.Status == nil || *got.Status != "rejected" || got.Message == nil || *got.Message != "Rejected by OneDep" {
+					t.Errorf("unexpected error response: %+v", got)
+				}
+				return
+			}
+
+			got, ok := response.(OneDepControllerAddMetadata200JSONResponse)
+			if !ok {
+				t.Fatalf("response type = %T, want 200 response", response)
+			}
+			if got.Id == nil || *got.Id != 42 || got.Name == nil || *got.Name != "metadata.cif" || got.Type == nil || string(*got.Type) != "md-cif" {
+				t.Errorf("unexpected file response: %+v", got)
+			}
+		})
+	}
+}
+
+func TestOneDepControllerAddMetadata_InvalidInput(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name        string
+		token       string
+		metadata    string
+		wantStatus  string
+		wantMessage string
+	}{
+		{name: "nil body", wantStatus: "invalid_request_body", wantMessage: "request body is required"},
+		{name: "malformed multipart", wantStatus: "body_invalid", wantMessage: "Failed to parse Form data."},
+		{name: "missing token", wantStatus: "form_invalid", wantMessage: "Missing JWT token for OneDep API."},
+		{name: "missing metadata", token: testToken, wantStatus: "body_invalid", wantMessage: "Missing scientific metadata."},
+		{name: "malformed metadata", token: testToken, metadata: "{", wantStatus: "body_invalid", wantMessage: "Failed to parse scientific metadata to JSON."},
+		{name: "empty metadata", token: testToken, metadata: "{}", wantStatus: "body_invalid", wantMessage: "Missing scientific metadata."},
+		{name: "null metadata", token: testToken, metadata: "null", wantStatus: "body_invalid", wantMessage: "Missing scientific metadata."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			fields := map[string]string{"jwtToken": test.token}
+			if test.metadata != "" {
+				fields["scientificMetadata"] = test.metadata
+			}
+			upload := oneDepUploadRequest(t, fields, "", nil)
+			request := OneDepControllerAddMetadataRequestObject{DepID: upload.DepID, Body: upload.Body}
+			switch test.name {
+			case "nil body":
+				request.Body = nil
+			case "malformed multipart":
+				request.Body = multipart.NewReader(strings.NewReader("invalid multipart body"), "boundary")
+			}
+
+			server := &DepositorWebServerImplementation{}
+			response, err := server.OneDepControllerAddMetadata(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := response.(OneDepControllerAddMetadata400JSONResponse)
+			if !ok {
+				t.Fatalf("response type = %T, want 400 response", response)
+			}
+			if got.Status == nil || *got.Status != test.wantStatus {
+				t.Errorf("Status = %v, want %q", got.Status, test.wantStatus)
+			}
+			if got.Message == nil || *got.Message != test.wantMessage {
+				t.Errorf("Message = %v, want %q", got.Message, test.wantMessage)
+			}
+		})
+	}
+}
+
+func TestOneDepControllerAddMetadata_MultipartFileCleanup(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("TMPDIR", tempDir)
+
+	upload := oneDepUploadRequest(t, map[string]string{
+		"jwtToken":           testToken,
+		"scientificMetadata": "{}",
+	}, "unused.bin", make([]byte, maxFormMemory+1))
+
+	server := &DepositorWebServerImplementation{}
+	response, err := server.OneDepControllerAddMetadata(context.Background(), OneDepControllerAddMetadataRequestObject{
+		DepID: upload.DepID,
+		Body:  upload.Body,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := response.(OneDepControllerAddMetadata400JSONResponse)
+	if !ok {
+		t.Fatalf("response type = %T, want 400 response", response)
+	}
+	if got.Status == nil || *got.Status != "body_invalid" {
+		t.Errorf("Status = %v, want body_invalid", got.Status)
+	}
+	files, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 0 {
+		t.Errorf("temporary files were not removed: %v", files)
+	}
+}

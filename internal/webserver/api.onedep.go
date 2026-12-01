@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/SwissOpenEM/Depositor/depositions/onedep"
+	parser "github.com/osc-em/converter-OSCEM-to-mmCIF/parser"
 )
 
 // mapJSON converts between types that share JSON property names.
@@ -198,12 +200,180 @@ func (i *DepositorWebServerImplementation) OneDepControllerUploadFile(ctx contex
 	return OneDepControllerUploadFile200JSONResponse(response), nil
 }
 
-// OneDepControllerAddCoordinates implements [StrictServerInterface].
+// OneDepControllerAddCoordinates combines coordinates with OSCEM metadata and uploads the mmCIF file to OneDep.
 func (i *DepositorWebServerImplementation) OneDepControllerAddCoordinates(ctx context.Context, request OneDepControllerAddCoordinatesRequestObject) (OneDepControllerAddCoordinatesResponseObject, error) {
-	panic("unimplemented")
+	badRequest := getErrorResponse[OneDepControllerAddCoordinates400JSONResponse]
+
+	if request.Body == nil {
+		return badRequest("invalid_request_body", "request body is required")
+	}
+
+	form, err := request.Body.ReadForm(maxFormMemory)
+	if err != nil {
+		return badRequest("body_invalid", "Failed to parse Form data.")
+	}
+	defer deferRemoveForm(form)
+
+	token := url.Values(form.Value).Get("jwtToken")
+	if token == "" {
+		return badRequest("form_invalid", "Missing JWT token for OneDep API.")
+	}
+
+	scientificMetadata, err := parseScientificMetadata(form)
+	if err != nil {
+		return badRequest("body_invalid", err.Error())
+	}
+
+	files := form.File["file"]
+	if len(files) == 0 {
+		return badRequest("file_invalid", "Missing coordinates file.")
+	}
+	coordinates := files[0]
+
+	// The converter selects the input format by extension, so keep the .cif suffix.
+	cifFile, err := os.CreateTemp("", "coordinates-*.cif")
+	if err != nil {
+		return badRequest("file_invalid", fmt.Sprintf("failed to create cif file to combine metadata and coordinates: %v", err))
+	}
+	cifPath := cifFile.Name()
+	defer deferRemove(cifPath)
+
+	if err := saveCoordinates(coordinates, cifFile); err != nil {
+		return badRequest("file_invalid", err.Error())
+	}
+
+	if isPDBFile(coordinates.Filename) {
+		if err := convertPDBToCif(ctx, cifPath); err != nil {
+			return badRequest("pdb_extract_fails", err.Error())
+		}
+	}
+
+	cifText, err := parser.PDBconvertFromPath(
+		scientificMetadata,
+		"",
+		filepath.Join(i.DataDir, "conversions.csv"),
+		filepath.Join(i.DataDir, "mmcif_pdbx_v50.dic"),
+		cifPath,
+	)
+	if err != nil {
+		return badRequest("conversion_to_cif_fails", err.Error())
+	}
+	if err := parser.WriteCif(cifText, cifPath); err != nil {
+		return badRequest("writing_cif_fails", err.Error())
+	}
+
+	uploadFile, err := os.Open(cifPath)
+	if err != nil {
+		return badRequest("cif_file_issue", err.Error())
+	}
+	defer deferClose(uploadFile, "coordinates cif file")
+
+	depositionFile := onedep.NewDepositionFile(request.DepID, onedep.FileUpload{
+		Name: "coordinates.cif",
+		Type: onedep.CoCif,
+	})
+	uploadRequest, oneDepErr := depositionFile.PrepareDeposition()
+	if oneDepErr != nil {
+		return badRequest(oneDepErr.Code, oneDepErr.Message)
+	}
+	uploadRequest, oneDepErr = depositionFile.AddFileToRequest(uploadFile, uploadRequest)
+	if oneDepErr != nil {
+		return badRequest(oneDepErr.Code, oneDepErr.Message)
+	}
+
+	uploadedFile, oneDepErr := depositionFile.UploadFile(ctx, i.OneDepClient, uploadRequest, token)
+	if oneDepErr != nil {
+		return badRequest(oneDepErr.Code, oneDepErr.Message)
+	}
+
+	response, err := mapJSON[FileResponse](uploadedFile)
+	if err != nil {
+		return getErrorResponse[OneDepControllerAddCoordinates500JSONResponse](
+			"response_mapping_failed", err.Error(),
+		)
+	}
+
+	return OneDepControllerAddCoordinates200JSONResponse(response), nil
 }
 
-// OneDepControllerAddMetadata implements [StrictServerInterface].
+// OneDepControllerAddMetadata converts OSCEM metadata to mmCIF and uploads it to OneDep.
 func (i *DepositorWebServerImplementation) OneDepControllerAddMetadata(ctx context.Context, request OneDepControllerAddMetadataRequestObject) (OneDepControllerAddMetadataResponseObject, error) {
-	panic("unimplemented")
+	badRequest := getErrorResponse[OneDepControllerAddMetadata400JSONResponse]
+
+	if request.Body == nil {
+		return badRequest("invalid_request_body", "request body is required")
+	}
+
+	form, err := request.Body.ReadForm(maxFormMemory)
+	if err != nil {
+		return badRequest("body_invalid", "Failed to parse Form data.")
+	}
+	defer deferRemoveForm(form)
+
+	token := url.Values(form.Value).Get("jwtToken")
+	if token == "" {
+		return badRequest("form_invalid", "Missing JWT token for OneDep API.")
+	}
+
+	scientificMetadata, err := parseScientificMetadata(form)
+	if err != nil {
+		return badRequest("body_invalid", err.Error())
+	}
+
+	cifFile, err := os.CreateTemp("", "metadata-*.cif")
+	if err != nil {
+		return badRequest("cif_creation_fails", "Failed to create a file to write cif file with metadata.")
+	}
+	cifPath := cifFile.Name()
+	defer deferRemove(cifPath)
+
+	if err := cifFile.Close(); err != nil {
+		return badRequest("cif_close_fails", err.Error())
+	}
+
+	cifText, err := parser.EMDBconvert(
+		scientificMetadata,
+		"",
+		filepath.Join(i.DataDir, "conversions.csv"),
+		filepath.Join(i.DataDir, "mmcif_pdbx_v50.dic"),
+	)
+	if err != nil {
+		return badRequest("conversion_to_cif_fails", err.Error())
+	}
+	if err := parser.WriteCif(cifText, cifPath); err != nil {
+		return badRequest("writing_cif_fails", err.Error())
+	}
+
+	uploadFile, err := os.Open(cifPath)
+	if err != nil {
+		return badRequest("cif_file_issue", err.Error())
+	}
+	defer deferClose(uploadFile, "metadata cif file")
+
+	depositionFile := onedep.NewDepositionFile(request.DepID, onedep.FileUpload{
+		Name: "metadata.cif",
+		Type: onedep.MdCif,
+	})
+	uploadRequest, oneDepErr := depositionFile.PrepareDeposition()
+	if oneDepErr != nil {
+		return badRequest(oneDepErr.Code, oneDepErr.Message)
+	}
+	uploadRequest, oneDepErr = depositionFile.AddFileToRequest(uploadFile, uploadRequest)
+	if oneDepErr != nil {
+		return badRequest(oneDepErr.Code, oneDepErr.Message)
+	}
+
+	uploadedFile, oneDepErr := depositionFile.UploadFile(ctx, i.OneDepClient, uploadRequest, token)
+	if oneDepErr != nil {
+		return badRequest(oneDepErr.Code, oneDepErr.Message)
+	}
+
+	response, err := mapJSON[FileResponse](uploadedFile)
+	if err != nil {
+		return getErrorResponse[OneDepControllerAddMetadata500JSONResponse](
+			"response_mapping_failed", err.Error(),
+		)
+	}
+
+	return OneDepControllerAddMetadata200JSONResponse(response), nil
 }
