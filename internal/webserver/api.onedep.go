@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/SwissOpenEM/Depositor/depositions/onedep"
 )
@@ -111,7 +115,87 @@ func (i *DepositorWebServerImplementation) OneDepControllerProcess(ctx context.C
 
 // OneDepControllerUploadFile implements [StrictServerInterface].
 func (i *DepositorWebServerImplementation) OneDepControllerUploadFile(ctx context.Context, request OneDepControllerUploadFileRequestObject) (OneDepControllerUploadFileResponseObject, error) {
-	panic("unimplemented")
+	badRequest := getErrorResponse[OneDepControllerUploadFile400JSONResponse]
+
+	if request.Body == nil {
+		return badRequest("invalid_request_body", "request body is required")
+	}
+
+	form, err := request.Body.ReadForm(maxFormMemory)
+	if err != nil {
+		return badRequest("form_invalid", "Failed to parse Form data.")
+	}
+	defer deferRemoveForm(form)
+
+	files := form.File["file"]
+	if len(files) == 0 {
+		return badRequest("form_invalid", "Missing file to upload.")
+	}
+	upload := files[0]
+
+	values := url.Values(form.Value)
+	token := values.Get("jwtToken")
+	if token == "" {
+		return badRequest("form_invalid", "Missing JWT token for OneDep API.")
+	}
+
+	metadataJSON := values.Get("fileMetadata")
+	if metadataJSON == "" {
+		return badRequest("form_invalid", "Missing metadata for files information.")
+	}
+
+	var fileMetadata onedep.FileUpload
+	if err := json.Unmarshal([]byte(metadataJSON), &fileMetadata); err != nil {
+		return badRequest("JSON_invalid", fmt.Sprintf("error decoding JSON: %v", err))
+	}
+	if fileMetadata.Name == "" || fileMetadata.Type == "" {
+		return badRequest("form_invalid", "File metadata must contain name and type.")
+	}
+
+	file, err := upload.Open()
+	if err != nil {
+		return badRequest("file_header_invalid", fmt.Sprintf("failed to open file header: %v", err))
+	}
+	defer deferClose(file, "uploaded file")
+
+	depositionFile := onedep.NewDepositionFile(request.DepID, fileMetadata)
+	uploadRequest, oneDepErr := depositionFile.PrepareDeposition()
+	if oneDepErr != nil {
+		return badRequest(oneDepErr.Code, oneDepErr.Message)
+	}
+
+	extension := strings.TrimPrefix(filepath.Ext(upload.Filename), ".")
+	if oneDepErr := depositionFile.ReadHeaderIfMap(file, extension); oneDepErr != nil {
+		return badRequest(oneDepErr.Code, oneDepErr.Message)
+	}
+
+	uploadRequest, oneDepErr = depositionFile.AddFileToRequest(file, uploadRequest)
+	if oneDepErr != nil {
+		return badRequest(oneDepErr.Code, oneDepErr.Message)
+	}
+
+	uploadedFile, oneDepErr := depositionFile.UploadFile(ctx, i.OneDepClient, uploadRequest, token)
+	if oneDepErr != nil {
+		return badRequest(oneDepErr.Code, oneDepErr.Message)
+	}
+
+	var response FileResponse
+	if slices.Contains(onedep.FilesMandatorySpacing, fileMetadata.Type) {
+		updatedFile, oneDepErr := depositionFile.AddMetadataToFile(ctx, i.OneDepClient, token)
+		if oneDepErr != nil {
+			return badRequest(oneDepErr.Code, oneDepErr.Message)
+		}
+		response, err = mapJSON[FileResponse](updatedFile)
+	} else {
+		response, err = mapJSON[FileResponse](uploadedFile)
+	}
+	if err != nil {
+		return getErrorResponse[OneDepControllerUploadFile500JSONResponse](
+			"response_mapping_failed", err.Error(),
+		)
+	}
+
+	return OneDepControllerUploadFile200JSONResponse(response), nil
 }
 
 // OneDepControllerAddCoordinates implements [StrictServerInterface].

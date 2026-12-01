@@ -101,8 +101,10 @@ paths:
                   format: binary
                 fileMetadata:
                   description: >
-                    JSON string containing name and type, with an optional metadata
-                    object (description and/or voxel data) to set after upload.
+                    JSON string containing required name and type, with optional
+                    contour and details fields. For vo-map, add-map, half-map, and
+                    mask-map files, contour and details are sent as metadata after
+                    upload; pixel spacing is extracted from supported map headers.
                   type: string
                 jwtToken:
                   description: JWT token for OneDep API

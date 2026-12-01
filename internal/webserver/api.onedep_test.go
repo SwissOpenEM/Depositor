@@ -1,11 +1,19 @@
 package webserver
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
+	"math"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/SwissOpenEM/Depositor/depositions/onedep"
@@ -402,5 +410,279 @@ func TestOneDepControllerProcess_OneDepErrors(t *testing.T) {
 				t.Errorf("Message = %v, want %q", got.Message, tt.wantMessage)
 			}
 		})
+	}
+}
+
+func oneDepUploadRequest(t *testing.T, fields map[string]string, filename string, content []byte) OneDepControllerUploadFileRequestObject {
+	t.Helper()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for name, value := range fields {
+		if err := writer.WriteField(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if filename != "" {
+		part, err := writer.CreateFormFile("file", filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := part.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return OneDepControllerUploadFileRequestObject{
+		DepID: "D_800001",
+		Body:  multipart.NewReader(&body, writer.Boundary()),
+	}
+}
+
+func TestOneDepControllerUploadFile_Flow(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name           string
+		fileType       onedep.FileType
+		gzipped        bool
+		uploadStatus   int
+		metadataStatus int
+	}{
+		{name: "non-map", fileType: onedep.FscXml, uploadStatus: http.StatusCreated},
+		{name: "primary map", fileType: onedep.VoMap, uploadStatus: http.StatusCreated, metadataStatus: http.StatusOK},
+		{name: "additional map", fileType: onedep.AddMap, uploadStatus: http.StatusCreated, metadataStatus: http.StatusOK},
+		{name: "half map", fileType: onedep.HalfMap, uploadStatus: http.StatusCreated, metadataStatus: http.StatusOK},
+		{name: "mask map", fileType: onedep.MaskMap, uploadStatus: http.StatusCreated, metadataStatus: http.StatusOK},
+		{name: "gzipped map", fileType: onedep.VoMap, gzipped: true, uploadStatus: http.StatusCreated, metadataStatus: http.StatusOK},
+		{name: "upload rejected", fileType: onedep.VoMap, uploadStatus: http.StatusBadRequest},
+		{name: "metadata rejected", fileType: onedep.VoMap, uploadStatus: http.StatusCreated, metadataStatus: http.StatusBadRequest},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			content := make([]byte, 1024)
+			content[212] = 0x44
+			binary.LittleEndian.PutUint32(content[3*4:], 2)
+			for axis, spacing := range []float32{1.25, 2.5, 3.75} {
+				binary.LittleEndian.PutUint32(content[(7+axis)*4:], 1)
+				binary.LittleEndian.PutUint32(content[(10+axis)*4:], math.Float32bits(spacing))
+			}
+			content = append(content, []byte("voxel data")...)
+			filename := "source.mrc"
+			if test.gzipped {
+				var compressed bytes.Buffer
+				writer := gzip.NewWriter(&compressed)
+				if _, err := writer.Write(content); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.Close(); err != nil {
+					t.Fatal(err)
+				}
+				content = compressed.Bytes()
+				filename += ".gz"
+			}
+
+			uploadCalls, metadataCalls := 0, 0
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					t.Errorf("method = %s, want POST", r.Method)
+				}
+				if got := r.Header.Get("Authorization"); got != "Bearer "+testToken {
+					t.Errorf("Authorization = %q, want Bearer %s", got, testToken)
+				}
+				w.Header().Set("Content-Type", "application/json")
+
+				switch r.URL.Path {
+				case "/depositions/D_800001/files/":
+					uploadCalls++
+					if err := r.ParseMultipartForm(maxFormMemory); err != nil {
+						t.Errorf("parsing uploaded form: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					defer deferRemoveForm(r.MultipartForm)
+					if r.FormValue("name") != "submitted.mrc" || r.FormValue("type") != string(test.fileType) {
+						t.Errorf("unexpected form fields: %v", r.MultipartForm.Value)
+					}
+					file, header, err := r.FormFile("file")
+					if err != nil {
+						t.Errorf("opening uploaded file: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					defer deferClose(file, "test upload")
+					gotContent, err := io.ReadAll(file)
+					if err != nil {
+						t.Errorf("reading uploaded file: %v", err)
+					}
+					if header.Filename != "submitted.mrc" || !bytes.Equal(gotContent, content) {
+						t.Error("uploaded filename or content changed unexpectedly")
+					}
+
+					w.WriteHeader(test.uploadStatus)
+					if test.uploadStatus == http.StatusBadRequest {
+						_, _ = io.WriteString(w, `{"code":"rejected","message":"Rejected by OneDep"}`)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"id":42,"name":"submitted.mrc","type":%q,"created":"2026-12-01","warnings":[],"errors":[]}`, test.fileType)
+
+				case "/depositions/D_800001/files/42/metadata":
+					metadataCalls++
+					if test.metadataStatus == 0 {
+						t.Error("metadata must not be sent for this upload")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					var body onedep.UpdateFileMetadataJSONRequestBody
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Errorf("decoding metadata: %v", err)
+					}
+					if body.Description == nil || *body.Description != "Map description" {
+						t.Errorf("description = %v, want Map description", body.Description)
+					}
+					if body.Voxel == nil {
+						t.Error("missing voxel metadata")
+					} else if body.Voxel.Contour != 0.75 || body.Voxel.Spacing.X != 1.25 || body.Voxel.Spacing.Y != 2.5 || body.Voxel.Spacing.Z != 3.75 {
+						t.Errorf("unexpected voxel metadata: %+v", body.Voxel)
+					}
+
+					w.WriteHeader(test.metadataStatus)
+					if test.metadataStatus == http.StatusBadRequest {
+						_, _ = io.WriteString(w, `{"code":"rejected","message":"Rejected by OneDep"}`)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"id":42,"name":"submitted.mrc","type":%q,"created":"2026-12-01","metadata":{"description":"Map description"}}`, test.fileType)
+
+				default:
+					t.Errorf("unexpected request path: %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+
+			client, err := onedep.NewClientWithResponses(upstream.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &DepositorWebServerImplementation{OneDepClient: client}
+			request := oneDepUploadRequest(t, map[string]string{
+				"jwtToken":     testToken,
+				"fileMetadata": fmt.Sprintf(`{"name":"submitted.mrc","type":%q,"contour":0.75,"details":"Map description"}`, test.fileType),
+			}, filename, content)
+
+			response, err := server.OneDepControllerUploadFile(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantMetadataCalls := 0
+			if test.metadataStatus != 0 {
+				wantMetadataCalls = 1
+			}
+			if uploadCalls != 1 || metadataCalls != wantMetadataCalls {
+				t.Errorf("upload/metadata calls = %d/%d, want 1/%d", uploadCalls, metadataCalls, wantMetadataCalls)
+			}
+			if test.uploadStatus == http.StatusBadRequest || test.metadataStatus == http.StatusBadRequest {
+				got, ok := response.(OneDepControllerUploadFile400JSONResponse)
+				if !ok {
+					t.Fatalf("response type = %T, want 400 response", response)
+				}
+				if got.Status == nil || *got.Status != "rejected" || got.Message == nil || *got.Message != "Rejected by OneDep" {
+					t.Errorf("unexpected error response: %+v", got)
+				}
+				return
+			}
+
+			got, ok := response.(OneDepControllerUploadFile200JSONResponse)
+			if !ok {
+				t.Fatalf("response type = %T, want 200 response", response)
+			}
+			if got.Id == nil || *got.Id != 42 || got.Name == nil || *got.Name != "submitted.mrc" || got.Type == nil || string(*got.Type) != string(test.fileType) {
+				t.Errorf("unexpected file response: %+v", got)
+			}
+			if test.metadataStatus != 0 && (got.Metadata == nil || (*got.Metadata)["description"] != "Map description") {
+				t.Errorf("metadata = %v, want updated description", got.Metadata)
+			}
+		})
+	}
+}
+
+func TestOneDepControllerUploadFile_InvalidInput(t *testing.T) {
+	t.Parallel()
+
+	validMetadata := `{"name":"file.xml","type":"fsc-xml"}`
+	request := func(metadata, token, filename string) OneDepControllerUploadFileRequestObject {
+		return oneDepUploadRequest(t, map[string]string{
+			"fileMetadata": metadata,
+			"jwtToken":     token,
+		}, filename, []byte("file content"))
+	}
+	for _, test := range []struct {
+		name       string
+		request    OneDepControllerUploadFileRequestObject
+		wantStatus string
+	}{
+		{name: "nil body", wantStatus: "invalid_request_body"},
+		{
+			name: "malformed multipart",
+			request: OneDepControllerUploadFileRequestObject{
+				Body: multipart.NewReader(strings.NewReader("invalid multipart body"), "boundary"),
+			},
+			wantStatus: "form_invalid",
+		},
+		{name: "missing file", request: request(validMetadata, testToken, ""), wantStatus: "form_invalid"},
+		{name: "missing token", request: request(validMetadata, "", "file.xml"), wantStatus: "form_invalid"},
+		{name: "missing metadata", request: request("", testToken, "file.xml"), wantStatus: "form_invalid"},
+		{name: "empty metadata", request: request("{}", testToken, "file.xml"), wantStatus: "form_invalid"},
+		{name: "null metadata", request: request("null", testToken, "file.xml"), wantStatus: "form_invalid"},
+		{name: "missing metadata type", request: request(`{"name":"file.xml"}`, testToken, "file.xml"), wantStatus: "form_invalid"},
+		{name: "missing metadata name", request: request(`{"type":"fsc-xml"}`, testToken, "file.xml"), wantStatus: "form_invalid"},
+		{name: "malformed metadata", request: request("{", testToken, "file.xml"), wantStatus: "JSON_invalid"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := &DepositorWebServerImplementation{}
+			response, err := server.OneDepControllerUploadFile(context.Background(), test.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := response.(OneDepControllerUploadFile400JSONResponse)
+			if !ok {
+				t.Fatalf("response type = %T, want 400 response", response)
+			}
+			if got.Status == nil || *got.Status != test.wantStatus {
+				t.Errorf("status = %v, want %s", got.Status, test.wantStatus)
+			}
+		})
+	}
+}
+
+func TestOneDepControllerUploadFile_TemporaryFileCleanup(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("TMPDIR", tempDir)
+
+	request := oneDepUploadRequest(t, map[string]string{
+		"fileMetadata": "{}",
+		"jwtToken":     testToken,
+	}, "large.mrc", make([]byte, maxFormMemory+1))
+
+	server := &DepositorWebServerImplementation{}
+	response, err := server.OneDepControllerUploadFile(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := response.(OneDepControllerUploadFile400JSONResponse); !ok {
+		t.Fatalf("response type = %T, want 400 response", response)
+	}
+	files, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 0 {
+		t.Errorf("multipart temporary files were not removed: %v", files)
 	}
 }
