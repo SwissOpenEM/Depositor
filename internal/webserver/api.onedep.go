@@ -109,11 +109,6 @@ func (i *DepositorWebServerImplementation) OneDepControllerProcess(ctx context.C
 	return OneDepControllerProcess200JSONResponse{DepID: &depID}, nil
 }
 
-// OneDepControllerDownloadCoordinatesWithMetadata implements [StrictServerInterface].
-func (i *DepositorWebServerImplementation) OneDepControllerDownloadCoordinatesWithMetadata(ctx context.Context, request OneDepControllerDownloadCoordinatesWithMetadataRequestObject) (OneDepControllerDownloadCoordinatesWithMetadataResponseObject, error) {
-	panic("unimplemented")
-}
-
 // OneDepControllerUploadFile implements [StrictServerInterface].
 func (i *DepositorWebServerImplementation) OneDepControllerUploadFile(ctx context.Context, request OneDepControllerUploadFileRequestObject) (OneDepControllerUploadFileResponseObject, error) {
 	panic("unimplemented")

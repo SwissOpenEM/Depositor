@@ -335,15 +335,6 @@ type Scientificmetadata = map[string]interface{}
 // OtherControllerDownloadMetadataJSONBody defines parameters for OtherControllerDownloadMetadata.
 type OtherControllerDownloadMetadataJSONBody = map[string]interface{}
 
-// OneDepControllerDownloadCoordinatesWithMetadataMultipartBody defines parameters for OneDepControllerDownloadCoordinatesWithMetadata.
-type OneDepControllerDownloadCoordinatesWithMetadataMultipartBody struct {
-	// File File to upload
-	File openapi_types.File `json:"file"`
-
-	// ScientificMetadata Scientific metadata as a JSON string; expects elements from OSCEM on the top level
-	ScientificMetadata string `json:"scientificMetadata"`
-}
-
 // OneDepControllerUploadFileMultipartBody defines parameters for OneDepControllerUploadFile.
 type OneDepControllerUploadFileMultipartBody struct {
 	// File File to upload
@@ -383,14 +374,20 @@ type OneDepControllerProcessFormdataBody struct {
 	JwtToken string `form:"jwtToken" json:"jwtToken"`
 }
 
+// OtherControllerDownloadCoordinatesWithMetadataMultipartBody defines parameters for OtherControllerDownloadCoordinatesWithMetadata.
+type OtherControllerDownloadCoordinatesWithMetadataMultipartBody struct {
+	// File File to upload
+	File openapi_types.File `json:"file"`
+
+	// ScientificMetadata Scientific metadata as a JSON string; expects elements from OSCEM on the top level
+	ScientificMetadata string `json:"scientificMetadata"`
+}
+
 // OtherControllerDownloadMetadataJSONRequestBody defines body for OtherControllerDownloadMetadata for application/json ContentType.
 type OtherControllerDownloadMetadataJSONRequestBody = OtherControllerDownloadMetadataJSONBody
 
 // OneDepControllerCreateNewDepositionJSONRequestBody defines body for OneDepControllerCreateNewDeposition for application/json ContentType.
 type OneDepControllerCreateNewDepositionJSONRequestBody = RequestCreate
-
-// OneDepControllerDownloadCoordinatesWithMetadataMultipartRequestBody defines body for OneDepControllerDownloadCoordinatesWithMetadata for multipart/form-data ContentType.
-type OneDepControllerDownloadCoordinatesWithMetadataMultipartRequestBody OneDepControllerDownloadCoordinatesWithMetadataMultipartBody
 
 // OneDepControllerUploadFileMultipartRequestBody defines body for OneDepControllerUploadFile for multipart/form-data ContentType.
 type OneDepControllerUploadFileMultipartRequestBody OneDepControllerUploadFileMultipartBody
@@ -404,6 +401,9 @@ type OneDepControllerAddCoordinatesMultipartRequestBody OneDepControllerAddCoord
 // OneDepControllerProcessFormdataRequestBody defines body for OneDepControllerProcess for application/x-www-form-urlencoded ContentType.
 type OneDepControllerProcessFormdataRequestBody OneDepControllerProcessFormdataBody
 
+// OtherControllerDownloadCoordinatesWithMetadataMultipartRequestBody defines body for OtherControllerDownloadCoordinatesWithMetadata for multipart/form-data ContentType.
+type OtherControllerDownloadCoordinatesWithMetadataMultipartRequestBody OtherControllerDownloadCoordinatesWithMetadataMultipartBody
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// EmpiarControllerGetSchema Retrieve the current schema for EMPIAR depositions
@@ -415,9 +415,6 @@ type ServerInterface interface {
 	// OneDepControllerCreateNewDeposition Create a new deposition to OneDep
 	// (POST /onedep)
 	OneDepControllerCreateNewDeposition(c *gin.Context)
-	// OneDepControllerDownloadCoordinatesWithMetadata Get a cif file with metadata and coordinates for manual deposition in OneDep
-	// (POST /onedep/pdb)
-	OneDepControllerDownloadCoordinatesWithMetadata(c *gin.Context)
 	// OneDepControllerUploadFile Add file, pixel spacing, contour level and description to deposition in OneDep
 	// (POST /onedep/{depID}/file)
 	OneDepControllerUploadFile(c *gin.Context, depID string)
@@ -430,6 +427,9 @@ type ServerInterface interface {
 	// OneDepControllerProcess Process deposition to OneDep
 	// (POST /onedep/{depID}/process)
 	OneDepControllerProcess(c *gin.Context, depID string)
+	// OtherControllerDownloadCoordinatesWithMetadata Get a cif file with metadata and coordinates for manual deposition in OneDep
+	// (POST /pdb)
+	OtherControllerDownloadCoordinatesWithMetadata(c *gin.Context)
 	// OtherControllerGetVersion Return current version
 	// (GET /version)
 	OtherControllerGetVersion(c *gin.Context)
@@ -481,19 +481,6 @@ func (siw *ServerInterfaceWrapper) OneDepControllerCreateNewDeposition(c *gin.Co
 	}
 
 	siw.Handler.OneDepControllerCreateNewDeposition(c)
-}
-
-// OneDepControllerDownloadCoordinatesWithMetadata operation middleware
-func (siw *ServerInterfaceWrapper) OneDepControllerDownloadCoordinatesWithMetadata(c *gin.Context) {
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		middleware(c)
-		if c.IsAborted() {
-			return
-		}
-	}
-
-	siw.Handler.OneDepControllerDownloadCoordinatesWithMetadata(c)
 }
 
 // OneDepControllerUploadFile operation middleware
@@ -596,6 +583,19 @@ func (siw *ServerInterfaceWrapper) OneDepControllerProcess(c *gin.Context) {
 	siw.Handler.OneDepControllerProcess(c, depID)
 }
 
+// OtherControllerDownloadCoordinatesWithMetadata operation middleware
+func (siw *ServerInterfaceWrapper) OtherControllerDownloadCoordinatesWithMetadata(c *gin.Context) {
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.OtherControllerDownloadCoordinatesWithMetadata(c)
+}
+
 // OtherControllerGetVersion operation middleware
 func (siw *ServerInterfaceWrapper) OtherControllerGetVersion(c *gin.Context) {
 
@@ -642,7 +642,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/onedep/:depID/metadata", wrapper.OneDepControllerAddMetadata)
 	router.POST(options.BaseURL+"/onedep/:depID/pdb", wrapper.OneDepControllerAddCoordinates)
 	router.POST(options.BaseURL+"/onedep/:depID/process", wrapper.OneDepControllerProcess)
-	router.POST(options.BaseURL+"/onedep/pdb", wrapper.OneDepControllerDownloadCoordinatesWithMetadata)
+	router.POST(options.BaseURL+"/pdb", wrapper.OtherControllerDownloadCoordinatesWithMetadata)
 	router.POST(options.BaseURL+"/metadata", wrapper.OtherControllerDownloadMetadata)
 	router.GET(options.BaseURL+"/version", wrapper.OtherControllerGetVersion)
 }
@@ -807,74 +807,6 @@ func (response OneDepControllerCreateNewDeposition500JSONResponse) VisitOneDepCo
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(500)
 	_, err := buf.WriteTo(w)
-	return err
-}
-
-type OneDepControllerDownloadCoordinatesWithMetadataRequestObject struct {
-	Body *multipart.Reader
-}
-
-type OneDepControllerDownloadCoordinatesWithMetadataResponseObject interface {
-	VisitOneDepControllerDownloadCoordinatesWithMetadataResponse(w http.ResponseWriter) error
-}
-
-type OneDepControllerDownloadCoordinatesWithMetadata200ApplicationoctetStreamResponse struct {
-	Body          io.Reader
-	ContentLength int64
-}
-
-func (response OneDepControllerDownloadCoordinatesWithMetadata200ApplicationoctetStreamResponse) VisitOneDepControllerDownloadCoordinatesWithMetadataResponse(w http.ResponseWriter) error {
-
-	w.Header().Set("Content-Type", "application/octet-stream")
-	if response.ContentLength != 0 {
-		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
-	}
-	w.WriteHeader(200)
-
-	if closer, ok := response.Body.(io.ReadCloser); ok {
-		defer closer.Close()
-	}
-	_, err := io.Copy(w, response.Body)
-	return err
-}
-
-type OneDepControllerDownloadCoordinatesWithMetadata400ApplicationoctetStreamResponse struct {
-	Body          io.Reader
-	ContentLength int64
-}
-
-func (response OneDepControllerDownloadCoordinatesWithMetadata400ApplicationoctetStreamResponse) VisitOneDepControllerDownloadCoordinatesWithMetadataResponse(w http.ResponseWriter) error {
-
-	w.Header().Set("Content-Type", "application/octet-stream")
-	if response.ContentLength != 0 {
-		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
-	}
-	w.WriteHeader(400)
-
-	if closer, ok := response.Body.(io.ReadCloser); ok {
-		defer closer.Close()
-	}
-	_, err := io.Copy(w, response.Body)
-	return err
-}
-
-type OneDepControllerDownloadCoordinatesWithMetadata500ApplicationoctetStreamResponse struct {
-	Body          io.Reader
-	ContentLength int64
-}
-
-func (response OneDepControllerDownloadCoordinatesWithMetadata500ApplicationoctetStreamResponse) VisitOneDepControllerDownloadCoordinatesWithMetadataResponse(w http.ResponseWriter) error {
-
-	w.Header().Set("Content-Type", "application/octet-stream")
-	if response.ContentLength != 0 {
-		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
-	}
-	w.WriteHeader(500)
-
-	if closer, ok := response.Body.(io.ReadCloser); ok {
-		defer closer.Close()
-	}
-	_, err := io.Copy(w, response.Body)
 	return err
 }
 
@@ -1082,6 +1014,70 @@ func (response OneDepControllerProcess500JSONResponse) VisitOneDepControllerProc
 	return err
 }
 
+type OtherControllerDownloadCoordinatesWithMetadataRequestObject struct {
+	Body *multipart.Reader
+}
+
+type OtherControllerDownloadCoordinatesWithMetadataResponseObject interface {
+	VisitOtherControllerDownloadCoordinatesWithMetadataResponse(w http.ResponseWriter) error
+}
+
+type OtherControllerDownloadCoordinatesWithMetadata200ResponseHeaders struct {
+	ContentDisposition *string
+}
+
+type OtherControllerDownloadCoordinatesWithMetadata200ApplicationoctetStreamResponse struct {
+	Body          io.Reader
+	Headers       OtherControllerDownloadCoordinatesWithMetadata200ResponseHeaders
+	ContentLength int64
+}
+
+func (response OtherControllerDownloadCoordinatesWithMetadata200ApplicationoctetStreamResponse) VisitOtherControllerDownloadCoordinatesWithMetadataResponse(w http.ResponseWriter) error {
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if response.ContentLength != 0 {
+		w.Header().Set("Content-Length", fmt.Sprint(response.ContentLength))
+	}
+	if response.Headers.ContentDisposition != nil {
+		w.Header().Set("Content-Disposition", fmt.Sprint(*response.Headers.ContentDisposition))
+	}
+	w.WriteHeader(200)
+
+	if closer, ok := response.Body.(io.ReadCloser); ok {
+		defer closer.Close()
+	}
+	_, err := io.Copy(w, response.Body)
+	return err
+}
+
+type OtherControllerDownloadCoordinatesWithMetadata400JSONResponse ResponseType
+
+func (response OtherControllerDownloadCoordinatesWithMetadata400JSONResponse) VisitOtherControllerDownloadCoordinatesWithMetadataResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type OtherControllerDownloadCoordinatesWithMetadata500JSONResponse ResponseType
+
+func (response OtherControllerDownloadCoordinatesWithMetadata500JSONResponse) VisitOtherControllerDownloadCoordinatesWithMetadataResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(500)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type OtherControllerGetVersionRequestObject struct {
 }
 
@@ -1128,9 +1124,6 @@ type StrictServerInterface interface {
 	// OneDepControllerCreateNewDeposition Create a new deposition to OneDep
 	// (POST /onedep)
 	OneDepControllerCreateNewDeposition(ctx context.Context, request OneDepControllerCreateNewDepositionRequestObject) (OneDepControllerCreateNewDepositionResponseObject, error)
-	// OneDepControllerDownloadCoordinatesWithMetadata Get a cif file with metadata and coordinates for manual deposition in OneDep
-	// (POST /onedep/pdb)
-	OneDepControllerDownloadCoordinatesWithMetadata(ctx context.Context, request OneDepControllerDownloadCoordinatesWithMetadataRequestObject) (OneDepControllerDownloadCoordinatesWithMetadataResponseObject, error)
 	// OneDepControllerUploadFile Add file, pixel spacing, contour level and description to deposition in OneDep
 	// (POST /onedep/{depID}/file)
 	OneDepControllerUploadFile(ctx context.Context, request OneDepControllerUploadFileRequestObject) (OneDepControllerUploadFileResponseObject, error)
@@ -1143,6 +1136,9 @@ type StrictServerInterface interface {
 	// OneDepControllerProcess Process deposition to OneDep
 	// (POST /onedep/{depID}/process)
 	OneDepControllerProcess(ctx context.Context, request OneDepControllerProcessRequestObject) (OneDepControllerProcessResponseObject, error)
+	// OtherControllerDownloadCoordinatesWithMetadata Get a cif file with metadata and coordinates for manual deposition in OneDep
+	// (POST /pdb)
+	OtherControllerDownloadCoordinatesWithMetadata(ctx context.Context, request OtherControllerDownloadCoordinatesWithMetadataRequestObject) (OtherControllerDownloadCoordinatesWithMetadataResponseObject, error)
 	// OtherControllerGetVersion Return current version
 	// (GET /version)
 	OtherControllerGetVersion(ctx context.Context, request OtherControllerGetVersionRequestObject) (OtherControllerGetVersionResponseObject, error)
@@ -1291,37 +1287,6 @@ func (sh *strictHandler) OneDepControllerCreateNewDeposition(ctx *gin.Context) {
 	}
 }
 
-// OneDepControllerDownloadCoordinatesWithMetadata operation middleware
-func (sh *strictHandler) OneDepControllerDownloadCoordinatesWithMetadata(ctx *gin.Context) {
-	var request OneDepControllerDownloadCoordinatesWithMetadataRequestObject
-
-	if reader, err := ctx.Request.MultipartReader(); err != nil {
-		sh.options.RequestErrorHandlerFunc(ctx, err)
-		return
-	} else {
-		request.Body = reader
-	}
-
-	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
-		return sh.ssi.OneDepControllerDownloadCoordinatesWithMetadata(ctx, request.(OneDepControllerDownloadCoordinatesWithMetadataRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "OneDepControllerDownloadCoordinatesWithMetadata")
-	}
-
-	response, err := handler(ctx, request)
-
-	if err != nil {
-		sh.options.HandlerErrorFunc(ctx, err)
-	} else if validResponse, ok := response.(OneDepControllerDownloadCoordinatesWithMetadataResponseObject); ok {
-		if err := validResponse.VisitOneDepControllerDownloadCoordinatesWithMetadataResponse(ctx.Writer); err != nil {
-			sh.options.ResponseErrorHandlerFunc(ctx, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
 // OneDepControllerUploadFile operation middleware
 func (sh *strictHandler) OneDepControllerUploadFile(ctx *gin.Context, depID string) {
 	var request OneDepControllerUploadFileRequestObject
@@ -1458,6 +1423,37 @@ func (sh *strictHandler) OneDepControllerProcess(ctx *gin.Context, depID string)
 	}
 }
 
+// OtherControllerDownloadCoordinatesWithMetadata operation middleware
+func (sh *strictHandler) OtherControllerDownloadCoordinatesWithMetadata(ctx *gin.Context) {
+	var request OtherControllerDownloadCoordinatesWithMetadataRequestObject
+
+	if reader, err := ctx.Request.MultipartReader(); err != nil {
+		sh.options.RequestErrorHandlerFunc(ctx, err)
+		return
+	} else {
+		request.Body = reader
+	}
+
+	handler := func(ctx *gin.Context, request interface{}) (interface{}, error) {
+		return sh.ssi.OtherControllerDownloadCoordinatesWithMetadata(ctx, request.(OtherControllerDownloadCoordinatesWithMetadataRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "OtherControllerDownloadCoordinatesWithMetadata")
+	}
+
+	response, err := handler(ctx, request)
+
+	if err != nil {
+		sh.options.HandlerErrorFunc(ctx, err)
+	} else if validResponse, ok := response.(OtherControllerDownloadCoordinatesWithMetadataResponseObject); ok {
+		if err := validResponse.VisitOtherControllerDownloadCoordinatesWithMetadataResponse(ctx.Writer); err != nil {
+			sh.options.ResponseErrorHandlerFunc(ctx, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(ctx, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // OtherControllerGetVersion operation middleware
 func (sh *strictHandler) OtherControllerGetVersion(ctx *gin.Context) {
 	var request OtherControllerGetVersionRequestObject
@@ -1487,52 +1483,52 @@ func (sh *strictHandler) OtherControllerGetVersion(ctx *gin.Context) {
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

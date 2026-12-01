@@ -282,13 +282,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ResponseType"
-  /onedep/pdb:
+  /pdb:
     post:
       tags:
-        - onedep
+        - other
       summary: Get a cif file with metadata and coordinates for manual deposition in OneDep
       description: Downloading a metadata file. Invokes converter and starts download.
-      operationId: OneDepController_DownloadCoordinatesWithMetadata
+      operationId: OtherController_DownloadCoordinatesWithMetadata
       requestBody:
         content:
           multipart/form-data:
@@ -309,7 +309,12 @@ paths:
         required: true
       responses:
         "200":
-          description: OK
+          description: Generated CIF file
+          headers:
+            Content-Disposition:
+              description: Attachment filename
+              schema:
+                type: string
           content:
             application/octet-stream:
               schema:
@@ -318,19 +323,19 @@ paths:
         "400":
           description: Error response
           content:
-            application/octet-stream:
+            application/json:
               schema:
                 $ref: "#/components/schemas/ResponseType"
         "500":
           description: Internal server error
           content:
-            application/octet-stream:
+            application/json:
               schema:
                 $ref: "#/components/schemas/ResponseType"
   /metadata:
     post:
       tags:
-        - empiar
+        - other
       summary: creates a json file with metadata for deposition
       description: NA
       operationId: OtherController_downloadMetadata
