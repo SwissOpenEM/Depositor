@@ -1,15 +1,53 @@
 package webserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/SwissOpenEM/Depositor/internal/core"
 )
+
+// coordinatesRequest builds a multipart request with the given text fields and,
+// if fileName is not empty, a coordinates file of that name.
+func coordinatesRequest(t *testing.T, fields map[string]string, fileName string) OtherControllerDownloadCoordinatesWithMetadataRequestObject {
+	t.Helper()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for name, value := range fields {
+		if err := writer.WriteField(name, value); err != nil {
+			t.Fatalf("writing %s field: %v", name, err)
+		}
+	}
+	if fileName != "" {
+		filePart, err := writer.CreateFormFile("file", fileName)
+		if err != nil {
+			t.Fatalf("creating file part: %v", err)
+		}
+		if _, err := io.WriteString(filePart, "data_test\n"); err != nil {
+			t.Fatalf("writing file part: %v", err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("closing multipart writer: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/pdb", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	reader, err := req.MultipartReader()
+	if err != nil {
+		t.Fatalf("creating multipart reader: %v", err)
+	}
+	return OtherControllerDownloadCoordinatesWithMetadataRequestObject{Body: reader}
+}
 
 func loadSample(t *testing.T) OtherControllerDownloadMetadataJSONBody {
 	t.Helper()
@@ -128,5 +166,69 @@ func TestEmpiarCreateMetadataJSON_OK(t *testing.T) {
 	cd := ok.Headers.ContentDisposition
 	if cd == nil || *cd != `attachment; filename="metadata.cif"` {
 		t.Errorf("unexpected Content-Disposition: %v", cd)
+	}
+}
+
+func TestOtherControllerDownloadCoordinatesWithMetadata_InvalidInput(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		request     OtherControllerDownloadCoordinatesWithMetadataRequestObject
+		wantStatus  string
+		wantMessage string
+	}{
+		{
+			name:        "nil body",
+			request:     OtherControllerDownloadCoordinatesWithMetadataRequestObject{},
+			wantStatus:  "body_invalid",
+			wantMessage: "Failed to parse Form data.",
+		},
+		{
+			name:        "missing metadata field",
+			request:     coordinatesRequest(t, nil, "model.cif"),
+			wantStatus:  "body_invalid",
+			wantMessage: "Missing scientific metadata.",
+		},
+		{
+			name:        "metadata is not JSON",
+			request:     coordinatesRequest(t, map[string]string{"scientificMetadata": "{not json"}, "model.cif"),
+			wantStatus:  "body_invalid",
+			wantMessage: "Failed to parse scientific metadata to JSON.",
+		},
+		{
+			name:        "empty metadata object",
+			request:     coordinatesRequest(t, map[string]string{"scientificMetadata": "{}"}, "model.cif"),
+			wantStatus:  "body_invalid",
+			wantMessage: "Missing scientific metadata.",
+		},
+		{
+			name:        "missing file",
+			request:     coordinatesRequest(t, map[string]string{"scientificMetadata": `{"instrument": {}}`}, ""),
+			wantStatus:  "file_invalid",
+			wantMessage: "Missing coordinates file.",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			response, err := newTestServer(repoDataDir).OtherControllerDownloadCoordinatesWithMetadata(
+				context.Background(), tt.request)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			got, ok := response.(OtherControllerDownloadCoordinatesWithMetadata400JSONResponse)
+			if !ok {
+				t.Fatalf("response type = %T, want 400 response", response)
+			}
+			if got.Status == nil || *got.Status != tt.wantStatus {
+				t.Errorf("Status = %v, want %q", got.Status, tt.wantStatus)
+			}
+			if got.Message == nil || *got.Message != tt.wantMessage {
+				t.Errorf("Message = %v, want %q", got.Message, tt.wantMessage)
+			}
+		})
 	}
 }
