@@ -1,8 +1,14 @@
 package onedep
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"log"
+	"mime/multipart"
 	"net/http"
 	"slices"
 
@@ -90,4 +96,234 @@ func ProcessDepositionFiles(ctx context.Context, client ClientWithResponsesInter
 	}
 
 	return resp, nil
+}
+
+// creates a new instance of DepositionFile
+func NewDepositionFile(depositionID string, fileUpload FileUpload) *DepositionFile {
+	fD := DepositionFile{depositionID,
+		0,
+		fileUpload.Name,
+		fileUpload.Type,
+		[3]float32{},
+		fileUpload.Contour,
+		fileUpload.Details}
+	return &fD
+}
+
+// errFileRestore marks failures to restore the file position after reading metadata.
+var errFileRestore = errors.New("failed to restore file position")
+
+// reads the header of mrc files and extracts the pixel spacing, unpacks if was .gz file.
+// The file position is restored on every return so the file can be uploaded afterwards.
+func (fD *DepositionFile) getMeta(file multipart.File, gzipped bool) (err error) {
+	start, err := file.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errFileRestore, err)
+	}
+	defer func() {
+		if _, seekErr := file.Seek(start, io.SeekStart); seekErr != nil {
+			err = errors.Join(err, fmt.Errorf("%w: %v", errFileRestore, seekErr))
+		}
+	}()
+
+	var reader io.Reader = file
+	if gzipped {
+		gzReader, gzErr := gzip.NewReader(file)
+		if gzErr != nil {
+			return fmt.Errorf("failed to decompress: %w", gzErr)
+		}
+		reader = gzReader
+		defer func() {
+			if closeErr := gzReader.Close(); closeErr != nil {
+				err = errors.Join(err, fmt.Errorf("failed to close gzip reader: %w", closeErr))
+			}
+		}()
+	}
+
+	spacing, err := parseMRCPixelSpacing(reader)
+	if err != nil {
+		return err
+	}
+	fD.PixelSpacing = spacing
+	return nil
+}
+
+// assigns specific values to DepositionFile, creates an instance for request body and multipart writer for file
+func (fD *DepositionFile) PrepareDeposition() (*FileDepositionRequest, *Error) {
+	body := new(bytes.Buffer)
+	writer := multipart.NewWriter(body)
+	fDreq := FileDepositionRequest{body, writer}
+
+	err := fDreq.Writer.WriteField("name", fD.Name)
+	if err != nil {
+		return &fDreq, &Error{
+			Code:    "request_body_issue",
+			Message: err.Error(),
+		}
+	}
+
+	err = fDreq.Writer.WriteField("type", string(fD.Type))
+	if err != nil {
+		return &fDreq, &Error{
+			Code:    "request_body_issue",
+			Message: err.Error(),
+		}
+	}
+	return &fDreq, nil
+}
+
+// if this file is of "map" type, opens the header and extracts pixel spacing value
+func (fD *DepositionFile) ReadHeaderIfMap(file multipart.File, extension string) *Error {
+	var err error
+	// extract pixel spacing necessary to upload metadata
+	for j := range FilesMandatorySpacing {
+		if fD.Type == FilesMandatorySpacing[j] {
+			switch extension {
+			case "gz":
+				err = fD.getMeta(file, true)
+			case "mrc":
+				err = fD.getMeta(file, false)
+			case "ccp4":
+				err = fD.getMeta(file, false)
+			default:
+				//TODO: fix logging
+				log.Printf("failed to open header: %v extension is not implemented; please provide it in OneDep manually!", extension)
+			}
+			if errors.Is(err, errFileRestore) {
+				return &Error{
+					Code:    "request_file_issue",
+					Message: err.Error(),
+				}
+			}
+			if err != nil {
+				//TODO: fix logging
+				log.Printf("failed to extract pixel spacing: %v; please provide it in OneDep manually!", err)
+			}
+		}
+	}
+	return nil
+}
+
+// adds file to the multipart writer
+func (fD *DepositionFile) AddFileToRequest(file multipart.File, fDreq *FileDepositionRequest) (*FileDepositionRequest, *Error) {
+	//add file to the writer
+	part, err := fDreq.Writer.CreateFormFile("file", fD.Name)
+	if err != nil {
+		return fDreq, &Error{
+			Code:    "request_file_issue",
+			Message: err.Error(),
+		}
+	}
+
+	_, err = io.Copy(part, file)
+	if err != nil {
+		return fDreq, &Error{
+			Code:    "request_file_issue",
+			Message: err.Error(),
+		}
+	}
+
+	err = fDreq.Writer.Close()
+	if err != nil {
+		return fDreq, &Error{
+			Code:    "request_file_issue",
+			Message: err.Error(),
+		}
+	}
+	return fDreq, nil
+}
+
+// UploadFile sends a prepared multipart request to OneDep and stores the uploaded file ID.
+func (fD *DepositionFile) UploadFile(ctx context.Context, client ClientWithResponsesInterface, fDreq *FileDepositionRequest, token string) (*FileUploadResponse, *Error) {
+
+	resp, err := client.UploadDepositionFileWithBodyWithResponse(
+		ctx,
+		fD.DId,
+		fDreq.Writer.FormDataContentType(),
+		fDreq.Body,
+		WithBearerToken(token),
+	)
+	if err != nil {
+		return nil, &Error{
+			Code:    "request_error",
+			Message: fmt.Sprintf("uploading file to OneDep: %v", err),
+		}
+	}
+
+	if oneDepErr := getFirstError(resp.JSON200, resp.JSON400); oneDepErr != nil {
+		return nil, oneDepErr
+	}
+
+	if resp.StatusCode() != http.StatusCreated {
+		return nil, &Error{
+			Code:    "failed_upload",
+			Message: fmt.Sprintf("OneDep returned status %d: %s", resp.StatusCode(), string(resp.Body)),
+		}
+	}
+	if resp.JSON201 == nil {
+		return nil, &Error{
+			Code:    "decoding_error",
+			Message: "OneDep returned no JSON upload response",
+		}
+	}
+
+	file := resp.JSON201
+	fD.Id = file.Id
+
+	return file, nil
+}
+
+// AddMetadataToFile sends the file's voxel metadata and description to OneDep.
+func (fD *DepositionFile) AddMetadataToFile(ctx context.Context, client ClientWithResponsesInterface, token string) (FileResponse, *Error) {
+	voxel := struct {
+		Contour float32 `json:"contour"`
+		Spacing struct {
+			X float32 `json:"x"`
+			Y float32 `json:"y"`
+			Z float32 `json:"z"`
+		} `json:"spacing"`
+	}{
+		Contour: fD.ContourLevel,
+	}
+	voxel.Spacing.X = fD.PixelSpacing[0]
+	voxel.Spacing.Y = fD.PixelSpacing[1]
+	voxel.Spacing.Z = fD.PixelSpacing[2]
+
+	body := UpdateFileMetadataJSONRequestBody{
+		Description: &fD.Details,
+		Voxel:       &voxel,
+	}
+
+	resp, err := client.UpdateFileMetadataWithResponse(
+		ctx,
+		fD.DId,
+		fD.Id,
+		body,
+		WithBearerToken(token),
+	)
+	if err != nil {
+		return FileResponse{}, &Error{
+			Code:    "request_error",
+			Message: fmt.Sprintf("updating file metadata in OneDep: %v", err),
+		}
+	}
+
+	if oneDepErr := getFirstError(resp.JSON400, resp.JSON404); oneDepErr != nil {
+		return FileResponse{}, oneDepErr
+	}
+
+	if resp.StatusCode() != http.StatusOK {
+		return FileResponse{}, &Error{
+			Code:    "failed_upload",
+			Message: fmt.Sprintf("OneDep returned status %d: %s", resp.StatusCode(), string(resp.Body)),
+		}
+	}
+	if resp.JSON200 == nil {
+		return FileResponse{}, &Error{
+			Code:    "decoding_error",
+			Message: "OneDep returned no JSON metadata response",
+		}
+	}
+
+	return *resp.JSON200, nil
 }

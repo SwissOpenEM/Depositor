@@ -1,5 +1,23 @@
 package onedep
 
+import (
+	"bytes"
+	"mime/multipart"
+)
+
+// these constants are described in the definition of CCP4 format used for mrc files
+const (
+	headerSize    = 1024
+	wordSize      = 4
+	modeWord      = 3
+	samplingWord  = 7
+	cellDimWord   = 10
+	machineStamp  = 212
+	numberOfWords = 56
+)
+
+var FilesMandatorySpacing = []FileType{VoMap, AddMap, HalfMap, MaskMap}
+
 type UserInput struct {
 	Method      string   `json:"method"`
 	Coordinates *bool    `json:"coordinates,omitempty"`
@@ -10,27 +28,24 @@ type UserInput struct {
 	JwtToken    string   `json:"jwtToken"`
 }
 
-// getFirstError returns the first error OneDep reported, or nil if it reported none.
-func getFirstError(candidates ...*Error) *Error {
-	for _, candidate := range candidates {
-		if candidate != nil {
-			return candidate
-		}
-	}
-	return nil
+type FileUpload struct {
+	Name    string   `json:"name"`
+	Type    FileType `json:"type"`
+	Contour float32  `json:"contour"`
+	Details string   `json:"details"`
 }
 
-// getErrorIn200 returns the error OneDep reported in a 200 process response, or nil if the body holds none.
-// OneDep answers a process request with status 200 both when processing started and when it failed.
-func getErrorIn200(body *ProcessDeposition200JSONResponseBody) *Error {
-	if body == nil {
-		return nil
-	}
+type DepositionFile struct {
+	DId          string
+	Id           int
+	Name         string
+	Type         FileType
+	PixelSpacing [3]float32
+	ContourLevel float32
+	Details      string
+}
 
-	oneDepErr, err := body.AsError()
-	if err != nil || oneDepErr.Code == "" {
-		return nil
-	}
-
-	return &oneDepErr
+type FileDepositionRequest struct {
+	Body   *bytes.Buffer
+	Writer *multipart.Writer
 }

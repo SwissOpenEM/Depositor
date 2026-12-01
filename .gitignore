@@ -399,3 +399,6 @@ dist/
 # conversions.csv
 
 ./openem-depositor-service
+
+# Ignore specific test files for now
+emd_9865*
