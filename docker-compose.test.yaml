@@ -1,0 +1,13 @@
+services:
+  tests:
+    image: golang:1.26-alpine
+    working_dir: /app
+    volumes:
+      - .:/src:ro
+    command: ["sh", "-ec", "cp -R /src/* .; go generate ./internal/webserver; go test -v ./..."]
+
+  depositor:
+    pull_policy: build
+    depends_on:
+      tests:
+        condition: service_completed_successfully

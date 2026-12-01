@@ -36,10 +36,22 @@ FROM alpine:3.20 AS extractor
 
 WORKDIR /opt/pdb_extract
 
+RUN apk add --no-cache \
+    bash \
+    build-base \
+    cmake \
+    flex \
+    bison \
+    curl \
+    tar
+
 RUN apk add --no-cache curl tar
 RUN VERSION=$(curl -s https://sw-tools.rcsb.org/apps/PDB_EXTRACT/pdb-extract-latest-version.txt) && \
     curl -LO https://sw-tools.rcsb.org/apps/PDB_EXTRACT/pdb_extract_prod_py-${VERSION}.tar.gz && \
-    tar -xzf pdb_extract_prod_py-${VERSION}.tar.gz
+    tar -xzf pdb_extract_prod_py-${VERSION}.tar.gz && \
+    cd "./pdb_extract_prod_py-${VERSION}" && \
+    bash install.sh
+
 
 # Final stage using slim because maxit is incompatible with alpine
 FROM python:3.12-slim AS final
@@ -47,14 +59,7 @@ FROM python:3.12-slim AS final
 WORKDIR /app
 
 # Install system dependencies
-RUN apt-get update && apt-get install -y \
-    bash \
-    curl \
-    build-essential \
-    cmake \
-    flex \
-    bison \
-    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && rm -rf /var/lib/apt/lists/*
 
 # Copy Go app
 COPY --from=builder /app/depositor /app/depositor
@@ -69,8 +74,7 @@ COPY --from=extractor /opt/pdb_extract/pdb_extract_prod_py-* /app/scripts/
 # Set up pdb_extract environment
 WORKDIR /app/scripts
 RUN pip install --upgrade pip && \
-    pip install -r REQUIREMENTS.txt && \
-    bash install.sh
+    pip install -r REQUIREMENTS.txt 
 
 WORKDIR /app
 
