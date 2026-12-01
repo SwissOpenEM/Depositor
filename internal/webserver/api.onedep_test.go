@@ -1,11 +1,9 @@
 package webserver
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -79,102 +77,6 @@ const depositionCreatedJSON = `{
 	"status": "DEP",
 	"title": "",
 	"experiments": [{"type": "em", "subtype": "single", "coordinates": true}]
-}`
-
-func mockOneDepFileUpload(
-	t *testing.T,
-	uploadStatus int,
-	uploadResponse string,
-	metadataStatus int,
-	metadataResponse string,
-	inspectUpload func(t *testing.T, r *http.Request),
-) *DepositorWebServerImplementation {
-	t.Helper()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/depositions/D_800001/files/":
-			if r.Method != http.MethodPost {
-				t.Errorf("upload method = %s, want POST", r.Method)
-			}
-			if inspectUpload != nil {
-				inspectUpload(t, r)
-			}
-			w.WriteHeader(uploadStatus)
-			_, _ = io.WriteString(w, uploadResponse)
-		case "/depositions/D_800001/files/42/metadata":
-			if metadataStatus == 0 {
-				t.Errorf("unexpected metadata update request")
-				http.NotFound(w, r)
-				return
-			}
-			if r.Method != http.MethodPost {
-				t.Errorf("metadata method = %s, want POST", r.Method)
-			}
-			if got := r.Header.Get("Authorization"); got != "Bearer "+testToken {
-				t.Errorf("metadata Authorization = %q, want %q", got, "Bearer "+testToken)
-			}
-			var metadata onedep.EMMapMetadata
-			if err := json.NewDecoder(r.Body).Decode(&metadata); err != nil {
-				t.Errorf("decoding metadata update body: %v", err)
-			} else if metadata.Description == nil || *metadata.Description != "test map" {
-				t.Errorf("metadata description = %v, want test map", metadata.Description)
-			}
-			w.WriteHeader(metadataStatus)
-			_, _ = io.WriteString(w, metadataResponse)
-		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	client, err := onedep.NewClientWithResponses(srv.URL)
-	if err != nil {
-		t.Fatalf("creating OneDep client: %v", err)
-	}
-	return &DepositorWebServerImplementation{OneDepClient: client}
-}
-
-func validUploadRequest(t *testing.T, fileMetadata string) OneDepControllerUploadFileRequestObject {
-	t.Helper()
-
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	filePart, err := writer.CreateFormFile("file", "source.mrc")
-	if err != nil {
-		t.Fatalf("creating file part: %v", err)
-	}
-	if _, err := io.WriteString(filePart, "map-data"); err != nil {
-		t.Fatalf("writing file part: %v", err)
-	}
-	if err := writer.WriteField("fileMetadata", fileMetadata); err != nil {
-		t.Fatalf("writing fileMetadata field: %v", err)
-	}
-	if err := writer.WriteField("jwtToken", testToken); err != nil {
-		t.Fatalf("writing jwtToken field: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("closing multipart writer: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/onedep/D_800001/file", &body)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	reader, err := req.MultipartReader()
-	if err != nil {
-		t.Fatalf("creating multipart reader: %v", err)
-	}
-	return OneDepControllerUploadFileRequestObject{DepID: "D_800001", Body: reader}
-}
-
-const fileUploadCreatedJSON = `{
-	"id": 42,
-	"name": "map.mrc",
-	"type": "add-map",
-	"created": "2026-11-17T10:00:00Z",
-	"errors": [],
-	"warnings": []
 }`
 
 func TestOneDepControllerCreateNewDeposition_Success(t *testing.T) {
