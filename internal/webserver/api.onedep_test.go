@@ -12,11 +12,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/SwissOpenEM/Depositor/depositions/onedep"
+	"github.com/gin-gonic/gin"
 )
 
 const testToken = "test-jwt"
@@ -325,8 +327,76 @@ func mockOneDepProcess(t *testing.T, status int, responseBody string) *Depositor
 
 func validProcessRequest() OneDepControllerProcessRequestObject {
 	return OneDepControllerProcessRequestObject{
-		DepID: "D_800001",
-		Body:  &OneDepControllerProcessFormdataRequestBody{JwtToken: testToken},
+		DepID:        "D_800001",
+		FormdataBody: &OneDepControllerProcessFormdataRequestBody{JwtToken: testToken},
+	}
+}
+
+func TestOneDepControllerProcess_HTTPFormEncodings(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		body func(t *testing.T, token string) ([]byte, string)
+	}{
+		{
+			name: "url encoded",
+			body: func(t *testing.T, token string) ([]byte, string) {
+				t.Helper()
+				values := url.Values{}
+				if token != "" {
+					values.Set("jwtToken", token)
+				}
+				return []byte(values.Encode()), "application/x-www-form-urlencoded"
+			},
+		},
+		{
+			name: "multipart",
+			body: func(t *testing.T, token string) ([]byte, string) {
+				t.Helper()
+				var body bytes.Buffer
+				writer := multipart.NewWriter(&body)
+				if token != "" {
+					if err := writer.WriteField("jwtToken", token); err != nil {
+						t.Fatalf("writing JWT token: %v", err)
+					}
+				}
+				if err := writer.Close(); err != nil {
+					t.Fatalf("closing multipart writer: %v", err)
+				}
+				return body.Bytes(), writer.FormDataContentType()
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, token := range []string{testToken, ""} {
+				name := "valid token"
+				wantStatus := http.StatusOK
+				if token == "" {
+					name = "missing token"
+					wantStatus = http.StatusBadRequest
+				}
+				t.Run(name, func(t *testing.T) {
+					server := mockOneDepProcess(t, http.StatusOK, `{"status": "started", "action": "process"}`)
+					router := gin.New()
+					RegisterHandlers(router, NewStrictHandler(server, nil))
+
+					body, contentType := tt.body(t, token)
+
+					request := httptest.NewRequest(http.MethodPost, "/onedep/D_800001/process", bytes.NewReader(body))
+					request.Header.Set("Content-Type", contentType)
+					recorder := httptest.NewRecorder()
+					router.ServeHTTP(recorder, request)
+					if recorder.Code != wantStatus {
+						t.Fatalf("status = %d, want %d; body: %s", recorder.Code, wantStatus, recorder.Body.String())
+					}
+				})
+			}
+		})
 	}
 }
 

@@ -91,11 +91,15 @@ func ProcessDepositionFiles(ctx context.Context, client ClientWithResponsesInter
 	if statusCode != http.StatusOK && statusCode != http.StatusCreated {
 		return nil, &Error{
 			Code:    "process_failed",
-			Message: fmt.Sprintf("OneDep returned status %d: %s", statusCode, string(resp.Body)),
+			Message: unexpectedStatusMessage(statusCode, resp.Body),
 		}
 	}
 
 	return resp, nil
+}
+
+func unexpectedStatusMessage(statusCode int, body []byte) string {
+	return fmt.Sprintf("OneDep returned status %d: %s", statusCode, body)
 }
 
 // creates a new instance of DepositionFile
@@ -172,34 +176,36 @@ func (fD *DepositionFile) PrepareDeposition() (*FileDepositionRequest, *Error) {
 	return &fDreq, nil
 }
 
-// if this file is of "map" type, opens the header and extracts pixel spacing value
+// RequiresPixelSpacing reports whether this file type needs voxel spacing metadata.
+func (fD *DepositionFile) RequiresPixelSpacing() bool {
+	return slices.Contains(FilesMandatorySpacing, fD.Type)
+}
+
+// ReadHeaderIfMap extracts pixel spacing from the file header when required.
 func (fD *DepositionFile) ReadHeaderIfMap(file multipart.File, extension string) *Error {
+	if !fD.RequiresPixelSpacing() {
+		return nil
+	}
+
 	var err error
-	// extract pixel spacing necessary to upload metadata
-	for j := range FilesMandatorySpacing {
-		if fD.Type == FilesMandatorySpacing[j] {
-			switch extension {
-			case "gz":
-				err = fD.getMeta(file, true)
-			case "mrc":
-				err = fD.getMeta(file, false)
-			case "ccp4":
-				err = fD.getMeta(file, false)
-			default:
-				//TODO: fix logging
-				log.Printf("failed to open header: %v extension is not implemented; please provide it in OneDep manually!", extension)
-			}
-			if errors.Is(err, errFileRestore) {
-				return &Error{
-					Code:    "request_file_issue",
-					Message: err.Error(),
-				}
-			}
-			if err != nil {
-				//TODO: fix logging
-				log.Printf("failed to extract pixel spacing: %v; please provide it in OneDep manually!", err)
-			}
+	switch extension {
+	case "gz":
+		err = fD.getMeta(file, true)
+	case "mrc", "ccp4":
+		err = fD.getMeta(file, false)
+	default:
+		//TODO: fix logging
+		log.Printf("failed to open header: %v extension is not implemented; please provide it in OneDep manually!", extension)
+	}
+	if errors.Is(err, errFileRestore) {
+		return &Error{
+			Code:    "request_file_issue",
+			Message: err.Error(),
 		}
+	}
+	if err != nil {
+		//TODO: fix logging
+		log.Printf("failed to extract pixel spacing: %v; please provide it in OneDep manually!", err)
 	}
 	return nil
 }
@@ -254,10 +260,10 @@ func (fD *DepositionFile) UploadFile(ctx context.Context, client ClientWithRespo
 		return nil, oneDepErr
 	}
 
-	if resp.StatusCode() != http.StatusCreated {
+	if statusCode := resp.StatusCode(); statusCode != http.StatusCreated {
 		return nil, &Error{
 			Code:    "failed_upload",
-			Message: fmt.Sprintf("OneDep returned status %d: %s", resp.StatusCode(), string(resp.Body)),
+			Message: unexpectedStatusMessage(statusCode, resp.Body),
 		}
 	}
 	if resp.JSON201 == nil {
@@ -312,10 +318,10 @@ func (fD *DepositionFile) AddMetadataToFile(ctx context.Context, client ClientWi
 		return FileResponse{}, oneDepErr
 	}
 
-	if resp.StatusCode() != http.StatusOK {
+	if statusCode := resp.StatusCode(); statusCode != http.StatusOK {
 		return FileResponse{}, &Error{
 			Code:    "failed_upload",
-			Message: fmt.Sprintf("OneDep returned status %d: %s", resp.StatusCode(), string(resp.Body)),
+			Message: unexpectedStatusMessage(statusCode, resp.Body),
 		}
 	}
 	if resp.JSON200 == nil {

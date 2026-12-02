@@ -264,6 +264,15 @@ paths:
                   type: string
               required:
                 - jwtToken
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                jwtToken:
+                  description: JWT token for OneDep API
+                  type: string
+              required:
+                - jwtToken
         required: true
       responses:
         "200":
