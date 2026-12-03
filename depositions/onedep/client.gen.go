@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/oapi-codegen/runtime"
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -442,7 +441,7 @@ type DepositionResponse struct {
 	Composite *DepositionResponseComposite `json:"composite,omitempty"`
 
 	// Created Date and time when this deposition was created.
-	Created time.Time `json:"created"`
+	Created Timestamp `json:"created"`
 
 	// EmType Opt-in field, omitted unless requested via the `extra_fields` query param (e.g. `?extra_fields=composite,em_type`). EM map vs model shape. Prefers assigned PDB/EMDB IDs, then brain-page requested codes. Null for non-EM/EC depositions.
 	EmType *DepositionResponseEmType `json:"em_type,omitempty"`
@@ -466,7 +465,7 @@ type DepositionResponse struct {
 	Id string `json:"id"`
 
 	// LastLogin Date and time when this deposition was last accessed.
-	LastLogin time.Time `json:"last_login"`
+	LastLogin Timestamp `json:"last_login"`
 
 	// PdbId PDB accession code.
 	PdbId string `json:"pdb_id"`
@@ -712,7 +711,7 @@ type ProcessingStatus struct {
 	Action *string `json:"action,omitempty"`
 
 	// Date A timestamp for the current request.
-	Date *time.Time `json:"date,omitempty"`
+	Date *Timestamp `json:"date,omitempty"`
 
 	// Details A message describing the current step.
 	Details *string `json:"details,omitempty"`

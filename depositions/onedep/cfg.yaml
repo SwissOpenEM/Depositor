@@ -1,0 +1,11 @@
+package: onedep
+generate:
+  models: true
+  client: true
+output: client.gen.go
+output-options:
+  type-mapping:
+    string:
+      formats:
+        date-time:
+          type: Timestamp

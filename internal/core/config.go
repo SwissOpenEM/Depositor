@@ -4,15 +4,17 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"time"
 )
 
 type Config struct {
-	Port          int
-	AllowOrigins  []string
-	OneDepBaseUrl string
-	OneDepTimeout int
-	LogLevel      string
-	DataDir       string
+	Port           int
+	AllowOrigins   []string
+	OneDepBaseUrl  string
+	OneDepTimeZone time.Location
+	OneDepTimeout  int
+	LogLevel       string
+	DataDir        string
 }
 
 func GetConfig() (Config, error) {
@@ -23,16 +25,22 @@ func GetConfig() (Config, error) {
 
 	timeout, err := strconv.Atoi(getEnv("ONEDEP_TIMEOUT", "30"))
 	if err != nil {
-		return Config{}, fmt.Errorf("invalid PORT: %w", err)
+		return Config{}, fmt.Errorf("invalid ONEDEP_TIMEOUT: %w", err)
 	}
 
+	loc, err := time.LoadLocation(getEnv("ONEDEP_TZ", "America/New_York"))
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid ONEDEP_TZ: %w", err)
+	}
+	
 	return Config{
-		Port:          port,
-		AllowOrigins:  []string{getEnv("ALLOW_ORIGINS", "http://localhost:4200")},
-		OneDepBaseUrl: getEnv("ONEDEP_API_BASE_URL", "https://onedep-depui-test.wwpdb.org/deposition/api/v1"),
-		OneDepTimeout: timeout,
-		LogLevel:      getEnv("LOG_LEVEL", "Debug"),
-		DataDir:       getEnv("DATA_DIR", "data"),
+		Port:           port,
+		AllowOrigins:   []string{getEnv("ALLOW_ORIGINS", "http://localhost:4200")},
+		OneDepBaseUrl:  getEnv("ONEDEP_API_BASE_URL", "https://onedep-depui-test.wwpdb.org/deposition/api/v1"),
+		OneDepTimeZone: *loc,
+		OneDepTimeout:  timeout,
+		LogLevel:       getEnv("LOG_LEVEL", "Debug"),
+		DataDir:        getEnv("DATA_DIR", "data"),
 	}, nil
 }
 

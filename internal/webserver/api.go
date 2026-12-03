@@ -45,6 +45,7 @@ func NewDepositorWebServer(version string, config *core.Config) (*DepositorWebSe
 			Timeout: time.Duration(config.OneDepTimeout) * time.Second,
 		}),
 	)
+	onedep.SetTimeZone(&config.OneDepTimeZone)
 	if err != nil {
 		log.Fatal("OneDep client failed to initialize")
 	}
