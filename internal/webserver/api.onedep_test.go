@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/SwissOpenEM/Depositor/depositions/onedep"
+	"github.com/SwissOpenEM/Depositor/internal/core"
 	"github.com/gin-gonic/gin"
 )
 
@@ -56,14 +57,16 @@ func mockOneDep(
 	if err != nil {
 		t.Fatalf("creating OneDep client: %v", err)
 	}
-	return &DepositorWebServerImplementation{OneDepClient: client}
+	return &DepositorWebServerImplementation{
+		OneDepClient: client,
+		Config:       &core.Config{OneDepCountry: "Switzerland"},
+	}
 }
 
 func validCreateRequest() OneDepControllerCreateNewDepositionRequestObject {
 	coordinates := true
 	return OneDepControllerCreateNewDepositionRequestObject{
 		Body: &RequestCreate{
-			Country:     "Switzerland",
 			Email:       "user@example.org",
 			JwtToken:    testToken,
 			Method:      "single",
@@ -109,8 +112,11 @@ func TestOneDepControllerCreateNewDeposition_Success(t *testing.T) {
 		if err := json.Unmarshal(body, &sent); err != nil {
 			t.Fatalf("request body is not valid JSON: %v (%s)", err, body)
 		}
-		if sent.Country != "Switzerland" || sent.Email != "user@example.org" {
-			t.Errorf("country/email = %q/%q", sent.Country, sent.Email)
+		if sent.Country != "Switzerland" {
+			t.Errorf("country = %q, want Switzerland", sent.Country)
+		}
+		if sent.Email != "user@example.org" {
+			t.Errorf("email = %q", sent.Email)
 		}
 		if len(sent.Users) != 1 || sent.Users[0] != "0000-0002-1825-0097" {
 			t.Errorf("users = %v", sent.Users)
@@ -161,13 +167,6 @@ func TestOneDepControllerCreateNewDeposition_OneDepErrors(t *testing.T) {
 		wantStatus  string
 		wantMessage string
 	}{
-		{
-			name:        "200 with error body (e.g. wrong country)",
-			status:      http.StatusOK,
-			body:        `{"code": "invalid_country", "message": "Country not recognised"}`,
-			wantStatus:  "invalid_country",
-			wantMessage: "Country not recognised",
-		},
 		{
 			name:        "400 bad request",
 			status:      http.StatusBadRequest,
@@ -283,7 +282,10 @@ func TestOneDepControllerCreateNewDeposition_OneDepUnreachable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &DepositorWebServerImplementation{OneDepClient: client}
+	server := &DepositorWebServerImplementation{
+		OneDepClient: client,
+		Config:       &core.Config{OneDepCountry: "Switzerland"},
+	}
 
 	response, err := server.OneDepControllerCreateNewDeposition(context.Background(), validCreateRequest())
 	if err != nil {

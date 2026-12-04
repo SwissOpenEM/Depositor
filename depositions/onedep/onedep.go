@@ -12,11 +12,12 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/SwissOpenEM/Depositor/internal/core"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
 // CreateDeposition asks OneDep to create a new deposition for the given user input.
-func CreateDeposition(ctx context.Context, client ClientWithResponsesInterface, userInput UserInput) (*CreateDepositionResponse, *Error) {
+func CreateDeposition(ctx context.Context, client ClientWithResponsesInterface, userInput UserInput, config *core.Config) (*CreateDepositionResponse, *Error) {
 
 	subtype := EMSubtype(userInput.Method)
 	validSubtypes := []EMSubtype{Single, Helical, Subtomogram, Tomography}
@@ -44,7 +45,7 @@ func CreateDeposition(ctx context.Context, client ClientWithResponsesInterface, 
 	}
 
 	body := CreateDepositionJSONRequestBody{
-		Country:     userInput.Country,
+		Country:     config.OneDepCountry,
 		Email:       openapi_types.Email(userInput.Email),
 		Experiments: []ExperimentTypeBase{experiment},
 		Password:    userInput.Password,

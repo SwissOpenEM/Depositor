@@ -36,6 +36,7 @@ type DepositorWebServerImplementation struct {
 	DataDir      string
 	Version      string
 	OneDepClient onedep.ClientWithResponsesInterface
+	Config       *core.Config
 }
 
 func NewDepositorWebServer(version string, config *core.Config) (*DepositorWebServerImplementation, error) {
@@ -45,7 +46,6 @@ func NewDepositorWebServer(version string, config *core.Config) (*DepositorWebSe
 			Timeout: time.Duration(config.OneDepTimeout) * time.Second,
 		}),
 	)
-	onedep.SetTimeZone(&config.OneDepTimeZone)
 	if err != nil {
 		log.Fatal("OneDep client failed to initialize")
 	}
@@ -54,6 +54,7 @@ func NewDepositorWebServer(version string, config *core.Config) (*DepositorWebSe
 		Version:      version,
 		DataDir:      config.DataDir,
 		OneDepClient: client,
+		Config:       config,
 	}, nil
 }
 

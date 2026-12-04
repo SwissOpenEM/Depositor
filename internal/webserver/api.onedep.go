@@ -37,7 +37,7 @@ func (i *DepositorWebServerImplementation) OneDepControllerCreateNewDeposition(c
 		)
 	}
 
-	resp, oneDepErr := onedep.CreateDeposition(ctx, i.OneDepClient, userInput)
+	resp, oneDepErr := onedep.CreateDeposition(ctx, i.OneDepClient, userInput, i.Config)
 	if oneDepErr != nil {
 		return getErrorResponse[OneDepControllerCreateNewDeposition400JSONResponse](
 			oneDepErr.Code, oneDepErr.Message,

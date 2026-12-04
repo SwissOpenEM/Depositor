@@ -574,10 +574,6 @@ components:
           type: boolean
           default: true
           description: Whether coordinate files are included in this deposition.
-        country:
-          type: string
-          description: Location of the institute.
-          default: "Switzerland"
         email:
           type: string
           format: email

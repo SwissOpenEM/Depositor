@@ -5,6 +5,8 @@ import (
 	"mime/multipart"
 )
 
+var OndepCountryCode string
+
 // these constants are described in the definition of CCP4 format used for mrc files
 const (
 	headerSize    = 1024
@@ -21,7 +23,6 @@ var FilesMandatorySpacing = []FileType{VoMap, AddMap, HalfMap, MaskMap}
 type UserInput struct {
 	Method      string   `json:"method"`
 	Coordinates *bool    `json:"coordinates,omitempty"`
-	Country     string   `json:"country"`
 	Email       string   `json:"email"`
 	Password    *string  `json:"password"`
 	OrcidIds    []string `json:"orcidIds"`

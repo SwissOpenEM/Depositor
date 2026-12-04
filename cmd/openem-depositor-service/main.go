@@ -7,6 +7,7 @@ import (
 
 	"log/slog"
 
+	"github.com/SwissOpenEM/Depositor/depositions/onedep"
 	core "github.com/SwissOpenEM/Depositor/internal/core"
 	webserver "github.com/SwissOpenEM/Depositor/internal/webserver"
 )
@@ -42,6 +43,9 @@ func main() {
 
 	slog.Info("Starting Depositor service", "Version", version)
 	setupLogging(config.LogLevel)
+
+	// init Timezone of OneDep server
+	onedep.SetTimeZone(&config.OneDepTimeZone)
 
 	webserver.SetupAndRun(&config, version)
 }
