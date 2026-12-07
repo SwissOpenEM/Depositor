@@ -349,7 +349,7 @@ paths:
         - other
       summary: creates a json file with metadata for deposition
       description: NA
-      operationId: OtherController_downloadMetadata
+      operationId: OtherController_DownloadMetadata
       requestBody:
         $ref: "#/components/requestBodies/Scientificmetadata"
       responses:

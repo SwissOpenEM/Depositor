@@ -24,7 +24,7 @@ func GetConfig() (Config, error) {
 		return Config{}, fmt.Errorf("invalid PORT: %w", err)
 	}
 
-	timeout, err := strconv.Atoi(getEnv("ONEDEP_TIMEOUT", "30"))
+	timeout, err := strconv.Atoi(getEnv("ONEDEP_TIMEOUT", "240"))
 	if err != nil {
 		return Config{}, fmt.Errorf("invalid ONEDEP_TIMEOUT: %w", err)
 	}
