@@ -1,43 +1,220 @@
-# This workflow will build a golang project
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-go
-
-name: Build Depositor
-
+name: Build and Test Workflow
+env:
+  # Use docker.io for Docker Hub if empty
+  REGISTRY: ghcr.io
+  DEPOSITOR_IMAGE_NAME: ${{ github.repository }}
 on:
   push:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  workflow_call:
+
 
 jobs:
   lint:
     name: Lint files
     runs-on: 'ubuntu-latest'
     steps:
-      - uses: actions/checkout@v2.3.4
-      - uses: actions/setup-go@v2
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
-          go-version: '1.22.6'
+          go-version: '1.26'
       - name: generate
         run: go generate ./...
+      
+      - name: Ensure generated code is up to date
+        run: git diff --exit-code
+        
+      - name: Set up Fyne
+        run: |
+          go get fyne.io/fyne/v2@v2.8.0
+          go install fyne.io/tools/cmd/fyne@v1.7.2
+          
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6.1.0
+        uses: golangci/golangci-lint-action@v9.3.0
         with:
-          version: v1.60.3
+          version: v2.12.2
+          # Fyne creates a false positive
+          args: ./cmd/openem-depositor-service/...
 
-  build:
-    runs-on: ubuntu-latest
+      - name: Run markdownlint
+        uses: DavidAnson/markdownlint-cli2-action@v24
+        with:
+          # Lint all markdown files in the repo
+          globs: '**/*.md'
+
+  run_tests:
+    runs-on: ${{matrix.build.os}}
+    strategy:
+      fail-fast: false
+      matrix:
+        build:
+        - goos: linux
+          goarch: amd64
+          os: ubuntu-24.04
+        - goos: windows
+          goarch: amd64
+          os: windows-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v7
       with:
-        go-version: '1.22.6'
+        go-version: '1.26'
 
-    - name: Build
-      run: go build -v ./...
+    - name: Set up gotestfmt
+      uses: gotesttools/gotestfmt-action@v2
+      with:
+        # Optional: pass GITHUB_TOKEN to avoid rate limiting.
+        token: ${{ secrets.GITHUB_TOKEN }}
 
-      # need to add tests
-    - name: Test
-      run: go test -v ./...
+    - name: Generate REST API and Docs
+      run: go generate ./internal/webserver
+
+    - name: Test Internal Package
+      run: |
+        go test -json -v  ./internal/... 2>&1 | tee gotestinternal-${{ matrix.build.goos }}-${{ matrix.build.goarch }}.log | gotestfmt
+
+    - name: Upload Test Log
+      uses: actions/upload-artifact@v7
+      if: success()
+      with:
+        name: internal-test-log-${{ matrix.build.goos }}-${{ matrix.build.goarch }}
+        path: gotestinternal-${{ matrix.build.goos }}-${{ matrix.build.goarch }}.log
+        if-no-files-found: error
+
+    - name: Test Service
+      run: |
+        go test -json -v  ./cmd/openem-depositor-service/ 2>&1 | tee gotestservice-${{ matrix.build.goos }}-${{ matrix.build.goarch }}.log | gotestfmt
+
+    - name: Upload Test Log
+      uses: actions/upload-artifact@v7
+      if: success()
+      with:
+        name: service-test-log-${{ matrix.build.goos }}-${{ matrix.build.goarch }}
+        path: gotestservice-${{ matrix.build.goos }}-${{ matrix.build.goarch }}.log
+        if-no-files-found: error
+  
+  build_docker_image:
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log into registry ${{ env.REGISTRY }}
+        # if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.DEPOSITOR_IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+          flavor: |
+            latest=${{ startsWith(github.ref, 'refs/tags/v') }}
+
+      - name: Build and push Docker image
+        id: build-and-push
+        uses: docker/build-push-action@v7
+        with:
+          context: ./
+          file: ./Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.tags }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  build_service:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        build:
+          - name: 'openem-depositor-service'
+            goos: linux
+            goarch: amd64
+            os: ubuntu-24.04
+          - name: 'openem-depositor-service'
+            goos: windows
+            goarch: amd64
+            os: windows-latest
+          - name: 'openem-depositor-service'
+            goos: darwin
+            goarch: amd64
+            os: macos-latest
+          - name: 'openem-depositor-service'
+            goos: darwin
+            goarch: arm64
+            os: macos-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: '1.26'
+
+    - name: Generate REST API and Docs
+      run: go generate ./internal/webserver
+
+    - name: Build Service
+      run: GOOS=${{ matrix.build.goos }} GOARCH=${{ matrix.build.goarch }} go build -C ./cmd/openem-depositor-service/ -v
+
+  build_app_windows:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        build:
+          - name: 'openem-depositor-app'
+            goos: windows
+            goarch: amd64
+            os: ubuntu-22.04
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: '1.26'
+    
+    - name: Install Fyne dependencies
+      run: sudo apt-get update && sudo apt-get install libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev wayland-protocols
+      
+    - name: Set up Fyne
+      run: |
+        go get fyne.io/fyne/v2@v2.8.0
+        go install fyne.io/tools/cmd/fyne@v1.7.2
+
+    - name: Install MinGW
+      run: sudo apt-get update && sudo apt-get install mingw-w64 gcc-mingw-w64-x86-64
+
+    - name: Generate REST API and Docs
+      run: go generate ./internal/webserver
+
+    - name: Build App
+      env: 
+        CC: x86_64-w64-mingw32-gcc
+        CGO_ENABLED: 1
+        CGO_LDFLAGS: -static -lssp
+        GOOS: ${{ matrix.build.goos }}
+        GOARCH: ${{ matrix.build.goarch }}
+      run: fyne build -src cmd/openem-depositor-app/
