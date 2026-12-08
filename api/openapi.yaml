@@ -382,7 +382,7 @@ paths:
       description: Retrieve the current version of the Depositor
       tags:
         - other
-      operationId: OtherController_getVersion
+      operationId: OtherController_GetVersion
       responses:
         "200":
           description: Depositior version

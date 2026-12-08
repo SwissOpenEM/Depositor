@@ -26,7 +26,7 @@ func TestGetConfigDefaults(t *testing.T) {
 		AllowOrigins:   []string{"http://localhost:4200"},
 		OneDepBaseUrl:  "https://onedep-depui-test.wwpdb.org/deposition/api/v1",
 		OneDepTimeZone: *loc,
-		OneDepTimeout:  30,
+		OneDepTimeout:  240,
 		OneDepCountry:  "United States",
 		LogLevel:       "Debug",
 		DataDir:        "data",
