@@ -25,17 +25,11 @@ jobs:
       
       - name: Ensure generated code is up to date
         run: git diff --exit-code
-        
-      - name: Set up Fyne
-        run: |
-          go get fyne.io/fyne/v2@v2.8.0
-          go install fyne.io/tools/cmd/fyne@v1.7.2
           
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9.3.0
         with:
           version: v2.12.2
-          # Fyne creates a false positive
           args: ./cmd/openem-depositor-service/...
 
       - name: Run markdownlint
@@ -53,9 +47,6 @@ jobs:
         - goos: linux
           goarch: amd64
           os: ubuntu-24.04
-        - goos: windows
-          goarch: amd64
-          os: windows-latest
     steps:
     - uses: actions/checkout@v7
 
@@ -176,45 +167,3 @@ jobs:
 
     - name: Build Service
       run: GOOS=${{ matrix.build.goos }} GOARCH=${{ matrix.build.goarch }} go build -C ./cmd/openem-depositor-service/ -v
-
-  build_app_windows:
-    runs-on: ubuntu-22.04
-    strategy:
-      fail-fast: false
-      matrix:
-        build:
-          - name: 'openem-depositor-app'
-            goos: windows
-            goarch: amd64
-            os: ubuntu-22.04
-
-    steps:
-    - uses: actions/checkout@v7
-
-    - name: Set up Go
-      uses: actions/setup-go@v7
-      with:
-        go-version: '1.26'
-    
-    - name: Install Fyne dependencies
-      run: sudo apt-get update && sudo apt-get install libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev wayland-protocols
-      
-    - name: Set up Fyne
-      run: |
-        go get fyne.io/fyne/v2@v2.8.0
-        go install fyne.io/tools/cmd/fyne@v1.7.2
-
-    - name: Install MinGW
-      run: sudo apt-get update && sudo apt-get install mingw-w64 gcc-mingw-w64-x86-64
-
-    - name: Generate REST API and Docs
-      run: go generate ./internal/webserver
-
-    - name: Build App
-      env: 
-        CC: x86_64-w64-mingw32-gcc
-        CGO_ENABLED: 1
-        CGO_LDFLAGS: -static -lssp
-        GOOS: ${{ matrix.build.goos }}
-        GOARCH: ${{ matrix.build.goarch }}
-      run: fyne build -src cmd/openem-depositor-app/
